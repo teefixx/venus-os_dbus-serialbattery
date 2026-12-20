@@ -26,3 +26,9 @@ Before deployment verify actual serial timing, port recovery, D-Bus values and a
 Bash syntax and 14 isolated scenarios passed. The scenarios covered menu 7 success, cancellation, quit, missing config, failed download, damaged archive, rejected configuration, failed backup comparison, invalid cells, wrong instance after each of the two restarts separately, missing successful polls, --tfx and a full archive assembled from the fork with the new installer.
 
 The test harness redirected filesystem paths to temporary directories, simulated curl, svc and D-Bus, and shortened wait times. The full archive case ran the driver's configuration validation with platform stubs. Checks included backup contents, protected files, restart order, failed activation rollback and temporary directory cleanup. No live activation was performed with this installer.
+
+## Automatic installer 9d52b0fa259303376f02fceff07129575d9f6999
+
+Bash syntax and 15 isolated scenarios passed. The tests covered clean setup, cancellation, incomplete and legacy installs, failed download, stale registration, incomplete overlay support, failed mount, failed registration with cleanup, old firmware, existing overlay via --tfx, one 8-cell service, two 16-cell services, rollback after second restart failure and a full staged package.
+
+The harness used temporary paths, real package configuration validation with platform stubs, simulated download, mount state and activation, simulated D-Bus and supervisor responses, and shortened polling deadlines. It checked installation files, template permissions, preservation of existing settings, update backups and service order. A real first boot, physical serial discovery and firmware upgrade remain untested.

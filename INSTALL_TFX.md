@@ -1,6 +1,6 @@
-# In-place TFX update on Venus OS
+# TFX serial Daly installation and updates
 
-Menu 7 and `--tfx` update an existing installation with two running serial Daly services, each reporting 16 cells. This path cannot bootstrap a deleted driver or repair an offline service. Restore the previous working installation first in those cases. Use a maintenance window. Each battery service will be temporarily unavailable.
+Menu 7 and `--tfx` detect whether the driver exists. No prior SerialBattery installation is needed. Use a maintenance window.
 
 ## Run the current installer
 
@@ -12,7 +12,19 @@ curl -fsSL https://raw.githubusercontent.com/teefixx/venus-os_dbus-serialbattery
 bash "$installer"
 ```
 
-Select **7** and confirm with **y**. Option 8 quits. Options 1–6 follow other installation paths and can replace TFX. The same in-place procedure runs without prompting with `bash "$installer" --tfx` after a successful download.
+Select **7** and confirm with **y**. Option 8 quits. Options 1–6 follow other installation paths and can replace TFX. The same automatic procedure runs without prompting with `bash "$installer" --tfx` after a successful download.
+
+## Clean Venus OS system
+
+The installer downloads tfx-custom, creates a minimal config.ini for serial Daly and validates the driver. It requires the Venus OS serial-starter infrastructure and checks the upstream minimum version v2.90. This minimum alone does not establish compatibility with every firmware. If needed, the bundled overlay-fs helper is installed locally. Its startup configuration persists the service template overlay via /data/rcS.local. Existing boot and overlay settings are copied to the printed /data/tfx-setup-* directory before setup. Shared overlay changes can remain if setup fails. Check the mount and saved settings before retrying.
+
+The installer registers the service template and the serial-starter discovery rule. It does not require connected batteries, restart the shared serial-starter or reboot the system. Review the battery-specific limits in config.default.ini and put appropriate overrides in config.ini before connecting a battery. No private settings are copied from another system. The GUI installer and Node-RED are left alone. If serial-starter has not loaded the rule, use the next planned restart. Confirm actual communication using the D-Bus readings and /Diagnostics/SuccessfulPolls. Successful registration alone cannot confirm communication.
+
+Existing legacy paths, stale registration files or incomplete installations require inspection. The installer will not treat them as a clean system.
+
+## Existing installation
+
+An update requires at least one healthy serial Daly ttyUSB service with individual cell voltages on /Voltages/CellN. The installer checks each device instance and reported cell count, then restarts the detected services one at a time. During a single-device update the only service is temporarily unavailable.
 
 The installer downloads the latest tfx-custom branch. It checks the staged driver with a private copy of config.ini, copies the existing directory to /data/tfx-backup-*/dbus-serialbattery and compares the backup before replacing files. Record the printed backup path. Retain enough space for each subsequent backup.
 

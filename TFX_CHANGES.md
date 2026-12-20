@@ -25,3 +25,7 @@ These changes are specific to the TFX serial profile. Review the upstream poll l
 ## In-place Daly updates
 
 [fdbabcd](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/fdbabcd6c80cd522475985f0721dcddb62ab269b) changes menu 7 and --tfx in dbus-serialbattery/install.sh. The previous directory swap and enable.sh could reinstall GUI components and restart unrelated services. The new path preserves the installation, verifies a full backup and replaces only allowlisted files. It restarts both Daly services sequentially with D-Bus checks and attempts rollback on failure. This TFX-specific update requires a working dual Daly installation. Recheck the file list on upstream merges. See INSTALL_TFX.md and TEST_RESULTS.md.
+
+## Automatic installation mode
+
+[9d52b0f](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/9d52b0fa259303376f02fceff07129575d9f6999) removes the existing-installation prerequisite in dbus-serialbattery/install.sh. Menu 7 and --tfx share one entry point. On clean systems the installer registers serial discovery with the packaged overlay helper and upstream service template. Existing systems keep the verified backup and sequential update procedure. Device and cell counts are discovered instead of requiring exactly two 16-cell devices. Check the registration rules against upstream enable.sh during future merges. See INSTALL_TFX.md and TEST_RESULTS.md.
