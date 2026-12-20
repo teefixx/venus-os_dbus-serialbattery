@@ -80,68 +80,165 @@ echo
 # Keep TFX out of the upstream download and destructive replacement paths.
 install_tfx() (
     set -e
+    umask 077
     local app=/data/apps/dbus-serialbattery
-    local work backup="" source item
+    local work source backup
     local url=https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom
-    if [[ -L "$app" || -d /data/etc/dbus-serialbattery ]]; then
-        echo "TFX requires a regular /data/apps installation. Check legacy paths first." >&2
+    if [[ -L "$app" || ! -f "$app/config.ini" || -d /data/etc/dbus-serialbattery ]]; then
+        echo "TFX requires an existing /data/apps driver with config.ini. No first installation." >&2
         exit 1
     fi
-    # The compressed archive and staged driver coexist until activation.
     if [[ ! "$freeSpace" =~ ^[0-9]+$ ]] || (( freeSpace < 160 )); then
-        echo "TFX needs at least 160 MB free on /data." >&2
+        echo "TFX needs at least 160 MB free on /data plus space for a full backup." >&2
         exit 1
     fi
+    command -v svc >/dev/null
     work=$(mktemp -d /data/apps/.tfx-install.XXXXXX)
     trap 'rm -rf "$work"' EXIT
     echo "Downloading teefixx/tfx-custom..."
-    curl -fSL --retry 2 --connect-timeout 20 "$url" -o "$work/tfx.tar.gz"
+    curl -fSL --retry 2 --connect-timeout 20 --max-time 180 "$url" -o "$work/tfx.tar.gz"
     tar -xzf "$work/tfx.tar.gz" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
     source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
-    for item in enable.sh install.sh dbus-serialbattery.py dbushelper.py bms/daly.py config.default.ini service/run service/log/run; do
-        if [[ ! -s "$source/$item" ]]; then
-            echo "Incomplete TFX package: $item" >&2
-            exit 1
-        fi
-    done
-    bash -n "$source/enable.sh"
     bash -n "$source/install.sh"
-    grep -q "^install_tfx()" "$source/install.sh" || { echo "Missing TFX installer." >&2; exit 1; }
-    chmod +x "$source"/*.sh "$source"/*.py "$source/service/run" "$source/service/log/run"
-    echo "teefixx/tfx-custom" > "$source/TFX_INSTALLED"
-    chown -R root:root "$source"
-    if [[ -d "$app" ]]; then
-        # The separate GUI plugin and detection cache are not in the archive.
-        for item in config.ini gui-v2 bms_detection_cache.json; do
-            if [[ -e "$app/$item" ]]; then
-                cp -a "$app/$item" "$source/"
-            fi
-        done
-    fi
-    if [[ ! -d /data/apps/overlay-fs ]]; then
-        bash "$source/ext/venus-os_overlay-fs/install.sh" --copy
-        test -d /data/apps/overlay-fs
-    fi
-    if [[ -d "$app" ]]; then
-        backup=$(mktemp -d /data/apps/.tfx-backup.XXXXXX)
-        echo "Previous driver: $backup/dbus-serialbattery"
-        mv "$app" "$backup/"
-    fi
-    if ! mv "$source" "$app"; then
-        if [[ -n "$backup" ]]; then mv "$backup/dbus-serialbattery" "$app"; fi
-        exit 1
-    fi
-    if ! bash "$app/enable.sh"; then
-        echo "TFX activation failed." >&2
-        if [[ -n "$backup" ]]; then
-            mv "$app" "$backup/failed-install"
-            mv "$backup/dbus-serialbattery" "$app"
-            echo "Restored previous driver. Re-running enable.sh." >&2
-            bash "$app/enable.sh"
-        fi
-        exit 1
-    fi
-    echo "Installed teefixx/tfx-custom."
+    grep -q "^install_tfx()" "$source/install.sh"
+    # Validate against a private copy. Never run enable.sh or GUI/overlay installers.
+    cp "$app/config.ini" "$source/config.ini"
+    (cd "$source" && python3 -B -c 'import runpy
+m = runpy.run_path("dbus-serialbattery.py")
+if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
+    raise SystemExit("Invalid serial Daly configuration")')
+    backup=$(mktemp -d "/data/tfx-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")
+    cp -a "$app" "$backup/"
+    diff -qr "$app" "$backup/dbus-serialbattery"
+    echo "Verified backup: $backup/dbus-serialbattery"
+    python3 -B - "$app" "$source" "$backup/dbus-serialbattery" <<'TFX_UPDATE'
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import dbus
+
+app, source, backup = map(Path, sys.argv[1:])
+lock = os.open(app, os.O_RDONLY)
+fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+files = "bms/daly.py bms/jkbms_pb.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh standalone_serialbattery.py utils.py".split()
+for root in (app, source, backup):
+    if (root / "bms").is_symlink():
+        raise SystemExit("Unexpected bms symlink")
+    for name in files:
+        p = root / name
+        if p.is_symlink() or not p.is_file() or not p.stat().st_size:
+            raise SystemExit("Missing or unsafe file: " + str(p))
+        if root == source and p.suffix == ".py":
+            compile(p.read_bytes(), str(p), "exec")
+
+bus = dbus.SystemBus()
+services = sorted(Path("/service").glob("dbus-serialbattery.ttyUSB[0-9]*"))
+if len(services) != 2:
+    raise SystemExit("Expected two existing serial Daly services")
+
+
+def snapshot(service):
+    name = "com.victronenergy.battery." + service.name.split(".")[-1]
+    owner = bus.get_name_owner(name)
+    data = dbus.Interface(bus.get_object(owner, "/"), "com.victronenergy.BusItem").GetItems(timeout=4)
+    return owner, {str(k): v["Value"] for k, v in data.items()}
+
+
+def healthy(values, instance):
+    return (values.get("/DeviceInstance") == instance and values.get("/Connected") == 1
+            and values.get("/Alarms/BmsCable") == 0 and "Daly" in str(values.get("/ProductName"))
+            and isinstance(values.get("/Soc"), (int, float)) and 0 <= values["/Soc"] <= 100
+            and float(values["/Dc/0/Voltage"]) > 0
+            and all(float(values["/Voltages/Cell%d" % i]) > 0 for i in range(1, 17)))
+
+
+instances = {}
+for service in services:
+    _, values = snapshot(service)
+    instance = int(values["/DeviceInstance"])
+    if not healthy(values, instance) or instance in instances.values():
+        raise SystemExit("Check Daly service before updating: " + service.name)
+    instances[service] = instance
+
+
+def restart(service, diagnostics):
+    try:
+        old = bus.get_name_owner("com.victronenergy.battery." + service.name.split(".")[-1])
+    except dbus.DBusException:
+        old = None
+    print("Restarting", service.name, flush=True)
+    subprocess.run(["svc", "-t", str(service)], check=True, timeout=10)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        try:
+            owner, values = snapshot(service)
+            if owner != old and healthy(values, instances[service]):
+                if diagnostics and (values["/Diagnostics/SuccessfulPolls"] < 3 or values["/Diagnostics/ConsecutiveFailures"] != 0):
+                    continue
+                print("Online:", service.name, flush=True)
+                return
+        except (dbus.DBusException, KeyError, ValueError, TypeError):
+            continue
+    raise RuntimeError("No healthy replacement service: " + service.name)
+
+
+def replace(root, name):
+    dest = app / name
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as handle:
+        temp = Path(handle.name)
+    try:
+        shutil.copyfile(root / name, temp)
+        meta = (backup / name).stat()
+        os.chown(temp, meta.st_uid, meta.st_gid)
+        temp.chmod(meta.st_mode & 0o777)
+        os.replace(temp, dest)
+    finally:
+        if temp.exists():
+            temp.unlink()
+
+
+def verify(root, names):
+    for name in names:
+        if (app / name).read_bytes() != (root / name).read_bytes():
+            raise RuntimeError("File mismatch: " + name)
+
+
+verify(backup, files + ["config.ini"])
+verify(source, ["config.ini"])
+changed = []
+started = []
+try:
+    for name in files:
+        if (app / name).read_bytes() != (source / name).read_bytes():
+            changed.append(name)
+            replace(source, name)
+    verify(source, files + ["config.ini"])
+    for service in services:
+        for other in services:
+            if other != service and not healthy(snapshot(other)[1], instances[other]):
+                raise RuntimeError("Other Daly is offline")
+        started.append(service)
+        restart(service, True)
+    for service in services:
+        if not healthy(snapshot(service)[1], instances[service]):
+            raise RuntimeError("Final health check failed")
+    verify(source, files + ["config.ini"])
+except BaseException:
+    print("Restoring driver files from", backup, flush=True)
+    for name in reversed(changed):
+        replace(backup, name)
+    verify(backup, files)
+    for service in reversed(started):
+        restart(service, False)
+    raise
+TFX_UPDATE
+    echo "Installed teefixx/tfx-custom. Both Daly services online."
 )
 
 # check command line arguments
@@ -190,7 +287,7 @@ if [ -z "$1" ]; then
         "specific branch (specific feature testing)"
         "specific version"
         "local tar file"
-        "TFX - teefixx/tfx-custom (install or update)"
+        "TFX - teefixx/tfx-custom (in-place Daly update)"
         "quit"
     )
 
@@ -215,8 +312,8 @@ if [ -z "$1" ]; then
             "local tar file")
                 break
                 ;;
-            "TFX - teefixx/tfx-custom (install or update)")
-                read -r -p "Install TFX and restart battery services? [y/N] " answer || exit 1
+            "TFX - teefixx/tfx-custom (in-place Daly update)")
+                read -r -p "Back up and update TFX, restarting both Daly services one at a time? [y/N] " answer || exit 1
                 [[ "$answer" == [Yy] ]] || exit 0
                 version=tfx
                 break
@@ -281,7 +378,7 @@ if [[ "$version" == tfx ]]; then
     exit $?
 fi
 [[ -n "$version" ]] || exit 1
-if [[ -f /data/apps/dbus-serialbattery/TFX_INSTALLED ]]; then
+if [[ -f /data/apps/dbus-serialbattery/TFX_INSTALLED ]] || grep -qs "^install_tfx()" /data/apps/dbus-serialbattery/install.sh; then
     read -r -p "This replaces TFX with a non-TFX package. Type REPLACE to continue: " answer || exit 1
     [[ "$answer" == REPLACE ]] || exit 1
 fi
