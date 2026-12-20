@@ -72,10 +72,77 @@ function restore_config {
 
 
 echo
-echo "*** Welcome to the dbus-serialbattery installer from mr-manuel! ***"
+echo "*** Welcome to the dbus-serialbattery installer (mr-manuel + TFX by teefixx)! ***"
 echo
 
 
+
+# Keep TFX out of the upstream download and destructive replacement paths.
+install_tfx() (
+    set -e
+    local app=/data/apps/dbus-serialbattery
+    local work backup="" source item
+    local url=https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom
+    if [[ -L "$app" || -d /data/etc/dbus-serialbattery ]]; then
+        echo "TFX requires a regular /data/apps installation. Check legacy paths first." >&2
+        exit 1
+    fi
+    # The compressed archive and staged driver coexist until activation.
+    if [[ ! "$freeSpace" =~ ^[0-9]+$ ]] || (( freeSpace < 160 )); then
+        echo "TFX needs at least 160 MB free on /data." >&2
+        exit 1
+    fi
+    work=$(mktemp -d /data/apps/.tfx-install.XXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    echo "Downloading teefixx/tfx-custom..."
+    curl -fSL --retry 2 --connect-timeout 20 "$url" -o "$work/tfx.tar.gz"
+    tar -xzf "$work/tfx.tar.gz" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
+    source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
+    for item in enable.sh install.sh dbus-serialbattery.py dbushelper.py bms/daly.py config.default.ini service/run service/log/run; do
+        if [[ ! -s "$source/$item" ]]; then
+            echo "Incomplete TFX package: $item" >&2
+            exit 1
+        fi
+    done
+    bash -n "$source/enable.sh"
+    bash -n "$source/install.sh"
+    grep -q "^install_tfx()" "$source/install.sh" || { echo "Missing TFX installer." >&2; exit 1; }
+    chmod +x "$source"/*.sh "$source"/*.py "$source/service/run" "$source/service/log/run"
+    echo "teefixx/tfx-custom" > "$source/TFX_INSTALLED"
+    chown -R root:root "$source"
+    if [[ -d "$app" ]]; then
+        # The separate GUI plugin and detection cache are not in the archive.
+        for item in config.ini gui-v2 bms_detection_cache.json; do
+            if [[ -e "$app/$item" ]]; then
+                cp -a "$app/$item" "$source/"
+            fi
+        done
+    fi
+    if [[ ! -d /data/apps/overlay-fs ]]; then
+        bash "$source/ext/venus-os_overlay-fs/install.sh" --copy
+        test -d /data/apps/overlay-fs
+    fi
+    if [[ -d "$app" ]]; then
+        backup=$(mktemp -d /data/apps/.tfx-backup.XXXXXX)
+        echo "Previous driver: $backup/dbus-serialbattery"
+        mv "$app" "$backup/"
+    fi
+    if ! mv "$source" "$app"; then
+        if [[ -n "$backup" ]]; then mv "$backup/dbus-serialbattery" "$app"; fi
+        exit 1
+    fi
+    if ! bash "$app/enable.sh"; then
+        echo "TFX activation failed." >&2
+        if [[ -n "$backup" ]]; then
+            mv "$app" "$backup/failed-install"
+            mv "$backup/dbus-serialbattery" "$app"
+            echo "Restored previous driver. Re-running enable.sh." >&2
+            bash "$app/enable.sh"
+        fi
+        exit 1
+    fi
+    echo "Installed teefixx/tfx-custom."
+)
 
 # check command line arguments
 if [ -z "$1" ]; then
@@ -113,7 +180,7 @@ if [ -z "$1" ]; then
 
 
     echo
-    PS3=$'\nSelect which version you want to install from mr-manuel\'s repo and enter the corresponding number: '
+    PS3=$'\n1-5: upstream/URL, 6: local, 7: TFX, 8: quit. Select a number: '
 
     # create list of versions
     version_list=(
@@ -123,6 +190,7 @@ if [ -z "$1" ]; then
         "specific branch (specific feature testing)"
         "specific version"
         "local tar file"
+        "TFX - teefixx/tfx-custom (install or update)"
         "quit"
     )
 
@@ -145,6 +213,12 @@ if [ -z "$1" ]; then
                 break
                 ;;
             "local tar file")
+                break
+                ;;
+            "TFX - teefixx/tfx-custom (install or update)")
+                read -r -p "Install TFX and restart battery services? [y/N] " answer || exit 1
+                [[ "$answer" == [Yy] ]] || exit 0
+                version=tfx
                 break
                 ;;
             "quit")
@@ -173,6 +247,9 @@ if [ -z "$1" ]; then
         version="local"
     fi
 
+elif [ "$1" = "--tfx" ]; then
+    version=tfx
+
 elif [ "$1" = "--stable" ]; then
     version="stable"
 
@@ -188,7 +265,8 @@ elif [ "$1" = "--local" ]; then
 else
     echo
     echo "No valid command line argument given. Possible arguments are:"
-    echo "  --latest   Install the latest stable release from mr-manuel's repo"
+    echo "  --tfx      Install teefixx/tfx-custom"
+    echo "  --stable   Install the latest stable release from mr-manuel's repo"
     echo "  --beta     Install the latest beta release from mr-manuel's repo"
     echo "  --nightly  Install the latest nightly build from mr-manuel's repo"
     echo "  --local    Install a local tar file from \"/tmp/venus-data.tar.gz\""
@@ -197,6 +275,16 @@ else
 fi
 
 
+
+if [[ "$version" == tfx ]]; then
+    install_tfx
+    exit $?
+fi
+[[ -n "$version" ]] || exit 1
+if [[ -f /data/apps/dbus-serialbattery/TFX_INSTALLED ]]; then
+    read -r -p "This replaces TFX with a non-TFX package. Type REPLACE to continue: " answer || exit 1
+    [[ "$answer" == REPLACE ]] || exit 1
+fi
 
 ## stable release (mr-manuel, most up to date)
 if [ "$version" = "stable" ]; then
