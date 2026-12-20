@@ -16,10 +16,25 @@ from utils import (
     capture_raw_data,
 )
 from struct import unpack_from, pack_into
-from time import sleep, time
+from time import monotonic, sleep
 from datetime import datetime
 from re import sub
 import sys
+
+
+def detect_daly(port, address=None):
+    """Probe only the configured address or the two standard Daly addresses."""
+    addresses = [bytes.fromhex(address.replace("0x", ""))] if address else [bytes([64]), bytes([128])]
+    for attempt in range(3):
+        for candidate in addresses:
+            if len(candidate) != 1:
+                raise ValueError("Daly requires a single-byte address")
+            device = Daly(port, 9600, candidate)
+            if device.test_connection() and device.validate_data():
+                return device
+        if attempt < 2:
+            sleep(0.5)
+    return None
 
 
 class Daly(Battery):
@@ -40,7 +55,10 @@ class Daly(Battery):
         self.runtime = 0  # TROUBLESHOOTING for no reply errors
         self.trigger_force_disable_discharge = None
         self.trigger_force_disable_charge = None
-        self.cells_volts_data_lastreadbad = False
+        self.keep_open = True
+        self._serial = None
+        self._next_balance = 0.0
+        self._failed_cycles = 0
         # list of available callbacks, in order to display the buttons in the GUI
         self.callbacks_available = [
             "callback_charging_force_off",
@@ -117,62 +135,58 @@ class Daly(Battery):
 
         return True
 
+    def disconnect(self):
+        port, self._serial = self._serial, None
+        self._next_balance = 0.0
+        if port is not None:
+            try:
+                port.close()
+            except OSError:
+                logger.debug("Daly port already gone")
+
     def refresh_data(self):
-        result = False
-
-        # Open serial port to be used for all data reads instead of opening multiple times
+        success = False
         try:
-            port = open_serial_port(self.port, self.baud_rate)
-            if port is None:
-                return False
-            with port as ser:
-                result = self.read_soc_data(ser)
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: read_soc_data - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
-                # result placed last to ensure all data is read anyway
-                result = self.read_fed_data(ser) and result
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: read_fed_data - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
-                # result placed last to ensure all data is read anyway
-                result = self.read_cell_voltage_range_data(ser) and result
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: read_cell_voltage_range_data - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
+            if self._serial is None:
+                self._serial = open_serial_port(self.port, self.baud_rate)
+                if self._serial is None:
+                    return False
+                self._serial.write_timeout = 0.5
+            ser = self._serial
+            # Always poll alarms, permissions and all Node-RED measurements.
+            success = self.read_soc_data(ser)
+            success = self.read_fed_data(ser) and success
+            success = self.read_cell_voltage_range_data(ser) and success
+            success = self.read_alarm_data(ser) and success
+            success = self.read_temperature_range_data(ser) and success
+            if monotonic() >= self._next_balance:
+                if self.read_balance_state(ser):
+                    self._next_balance = monotonic() + 5.0
+                else:
+                    success = False
+            success = self.read_cells_volts(ser) and success
+            if success:
                 self.write_soc_and_datetime(ser)
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: write_soc_and_datetime - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
-                # result placed last to ensure all data is read anyway
-                result = self.read_alarm_data(ser) and result
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: read_alarm_data - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
-                # result placed last to ensure all data is read anyway
-                result = self.read_temperature_range_data(ser) and result
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: read_temperature_range_data - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
-                # result placed last to ensure all data is read anyway
-                result = self.read_balance_state(ser) and result
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: read_balance_state - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
-                # result placed last to ensure all data is read anyway
-                result = self.read_cells_volts(ser) and result
-                if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
-                    logger.debug("  |- refresh_data: read_cells_volts - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
-
-                self.write_charge_discharge_mos(ser)
-
+            # Preserve explicit MOS control even on partial measurement failures.
+            self.write_charge_discharge_mos(ser)
+            return success
         except OSError:
+            success = False
+            self.disconnect()
             return False
-
-        if not result:  # TROUBLESHOOTING for no reply errors
-            logger.info(f"refresh_data: result: {result}." + " If you don't see this warning very often, you can ignore it.")
-
-        return result
+        finally:
+            if success:
+                self._failed_cycles = 0
+            else:
+                # Never replay a command after losing contact with a device.
+                if self.soc_to_set is not None or self.trigger_force_disable_charge is not None or self.trigger_force_disable_discharge is not None:
+                    logger.warning("Discarding pending Daly commands after communication failure")
+                self.soc_to_set = self.trigger_force_disable_charge = self.trigger_force_disable_discharge = None
+                self._failed_cycles += 1
+                if self._failed_cycles == 1 or self._failed_cycles % 60 == 0:
+                    logger.warning("Daly poll failed on %s (%d consecutive)", self.port, self._failed_cycles)
+            if not self.keep_open or (self._failed_cycles and self._failed_cycles % 3 == 0):
+                self.disconnect()
 
     def read_status_data(self, ser):
         read_tries = 1
@@ -344,58 +358,24 @@ class Daly(Battery):
         return True
 
     def read_cells_volts(self, ser):
-        if self.cell_count is None:
-            return True
-
-        # calculate how many sentences we will receive
-        # in each sentence, the bms will send 3 cell voltages
-        # so for a 4s, we will receive 2 sentences
-        if (int(self.cell_count) % 3) == 0:
-            sentences_expected = int(self.cell_count / 3)
-        else:
-            sentences_expected = int(self.cell_count / 3) + 1
-
-        cells_volts_data = self.request_data(ser, self.command_cell_volts, sentences_to_receive=sentences_expected)
-
-        if cells_volts_data is False and self.cells_volts_data_lastreadbad is True:
-            # if this read out and the last one were bad, report error.
-            # (we don't report single errors, as current daly firmware sends corrupted cells volts data occasionally)
-            logger.debug("No or invalid data has been received repeatedly in read_cells_volts()")
+        if not self.cell_count or len(self.cells) != self.cell_count:
             return False
-        elif cells_volts_data is False:
-            # memorize that this read was bad and bail out, ignoring it
-            self.cells_volts_data_lastreadbad = True
-            return True
-        else:
-            # this read was good, so reset error flag
-            self.cells_volts_data_lastreadbad = False
-
-        frameCell = [0, 0, 0]
-        lowMin = MIN_CELL_VOLTAGE / 2
-        frame = 0
-
-        if len(self.cells) != self.cell_count:
-            # init the numbers of cells
-            self.cells = []
-            for idx in range(self.cell_count):
-                self.cells.append(Cell(True))
-
-        # logger.warning("data " + bytearray_to_string(cells_volts_data))
-
-        # from each of the received sentences, read up to 3 voltages
-        for i in range(sentences_expected):
-            (
-                frame,
-                frameCell[0],
-                frameCell[1],
-                frameCell[2],
-            ) = unpack_from(">Bhhh", cells_volts_data, 8 * i)
-            for idx in range(3):
-                cellnum = ((frame - 1) * 3) + idx  # daly is 1 based, driver 0 based
-                if cellnum >= self.cell_count:
-                    break  # ignore possible unused bytes of last sentence
-                cellVoltage = frameCell[idx] / 1000
-                self.cells[cellnum].voltage = None if cellVoltage < lowMin else cellVoltage
+        count = (self.cell_count + 2) // 3
+        data = self.request_data(ser, self.command_cell_volts, sentences_to_receive=count)
+        if data is False or len(data) != count * 8:
+            return False
+        # Reject missing, duplicate and out-of-range frames before modifying any cell.
+        values = {}
+        for offset in range(0, len(data), 8):
+            frame, a, b, c = unpack_from(">Bhhh", data, offset)
+            if not 1 <= frame <= count or frame in values:
+                return False
+            values[frame] = (a, b, c)
+        volts = [values[i // 3 + 1][i % 3] / 1000 for i in range(self.cell_count)]
+        if any(v < MIN_CELL_VOLTAGE / 2 for v in volts):
+            return False
+        for cell, voltage in zip(self.cells, volts):
+            cell.voltage = voltage
         return True
 
     def read_cell_voltage_range_data(self, ser):
@@ -618,10 +598,6 @@ class Daly(Battery):
         return False
 
     def write_charge_discharge_mos(self, ser):
-        # wait shortly, else the Daly is not ready and throws a lot of no reply errors
-        # if you see a lot of errors, try to increase in steps of 0.005
-        sleep(0.020)
-
         if self.trigger_force_disable_charge is None and self.trigger_force_disable_discharge is None:
             return False
 
@@ -675,7 +651,7 @@ class Daly(Battery):
         sleep(0.020)
 
         self.runtime = 0
-        time_start = time()
+        time_start = monotonic()
         ser.flushOutput()
         ser.flushInput()
         cmd_bytes = self.generate_command(command)
@@ -689,7 +665,7 @@ class Daly(Battery):
                 logger.debug(f"request_data: bad reply no. {i}")
                 return False
             reply += next
-        self.runtime = time() - time_start
+        self.runtime = monotonic() - time_start
         return reply
 
     def read_sentence(self, ser, expected_reply, timeout=0.5):
@@ -697,31 +673,15 @@ class Daly(Battery):
         return false if less than 13 bytes received in timeout secs, or frame errors occurred
         return received datasection as bytearray else
         """
-        time_start = time()
-
-        try:
-            reply = ser.read_until(b"\xa5")
-        except Exception:
-            return False
-
-        if not reply or b"\xa5" not in reply:
-            logger.debug(f"read_sentence {bytearray_to_string(expected_reply)}: no sentence start received")
-            return False
-
-        idx = reply.index(b"\xa5")
-        reply = reply[idx:]
-        toread = ser.inWaiting()
-        while toread < 12:
-            sleep((12 - toread) * 0.001)
-            toread = ser.inWaiting()
-            time_run = time() - time_start
-            if time_run > timeout:
-                logger.debug(f"read_sentence {bytearray_to_string(expected_reply)}: timeout")
+        deadline = monotonic() + timeout
+        while not ser.read_until(b"\xa5", size=64).endswith(b"\xa5"):
+            if monotonic() >= deadline:
                 return False
-
-        reply += ser.read(12)
-        if len(reply) != 13:
-            return False
+        reply = bytearray(b"\xa5")
+        while len(reply) < 13:
+            if monotonic() >= deadline:
+                return False
+            reply.extend(ser.read(13 - len(reply)))
         capture_raw_data(ser.port, "rx", reply)
         try:
             _, id, cmd, length = unpack_from(">BBBB", reply)
