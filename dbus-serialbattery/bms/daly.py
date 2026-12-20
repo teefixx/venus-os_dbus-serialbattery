@@ -9,7 +9,6 @@ from utils import (
     get_connection_error_message,
     open_serial_port,
     logger,
-    AUTO_RESET_SOC,
     SOC_CALCULATION,
     BATTERY_CAPACITY,
     INVERT_CURRENT_MEASUREMENT,
@@ -42,7 +41,6 @@ class Daly(Battery):
         self.trigger_force_disable_discharge = None
         self.trigger_force_disable_charge = None
         self.cells_volts_data_lastreadbad = False
-        self.last_charge_mode = self.charge_mode
         # list of available callbacks, in order to display the buttons in the GUI
         self.callbacks_available = [
             "callback_charging_force_off",
@@ -123,7 +121,6 @@ class Daly(Battery):
         try:
             with open_serial_port(self.port, self.baud_rate) as ser:
                 result = self.read_soc_data(ser)
-                self.soc_reset_to = self.soc if self.soc else 0
                 if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
                     logger.debug("  |- refresh_data: read_soc_data - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
 
@@ -163,9 +160,6 @@ class Daly(Battery):
 
                 self.write_charge_discharge_mos(ser)
 
-                if AUTO_RESET_SOC:
-                    self.update_soc_on_bms(ser)
-
         except OSError:
             logger.warning("Couldn't open serial port")
 
@@ -173,14 +167,6 @@ class Daly(Battery):
             logger.info(f"refresh_data: result: {result}." + " If you don't see this warning very often, you can ignore it.")
 
         return result
-
-    def update_soc_on_bms(self, ser):
-        if self.last_charge_mode is not None and self.charge_mode is not None:
-            if not self.last_charge_mode.startswith("Float") and self.charge_mode.startswith("Float"):
-                # we just entered float mode, so the battery must be full
-                self.soc_to_set = 100
-                self.write_soc_and_datetime(ser)
-        self.last_charge_mode = self.charge_mode
 
     def read_status_data(self, ser):
         read_tries = 1
@@ -569,10 +555,15 @@ class Daly(Battery):
             return str(self.production) + "_" + str(int(self.capacity))
 
     def callback_soc_reset_to(self, path, value):
-        if value is None:
+        # Only an explicit Apply can queue a serial Daly reset in this fork.
+        if self.soc_to_set is not None:
+            logger.warning("Daly SoC reset still pending")
             return False
-
-        if value < 0 or value > 100:
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not 0 <= value <= 100:
             return False
 
         self.soc_reset_to = value

@@ -167,7 +167,7 @@ class DbusHelper:
         self.telemetry_upload_last: int = 0
         self.telemetry_upload_running: bool = False
 
-        self.callback_value_reset_soc_to: int = 100
+        self.callback_value_reset_soc_to: float = 100
         """
         Stores the last value written to the dbus path /Settings/ResetSocTo.
         This is used to detect changes and ensure that the apply callback
@@ -1695,40 +1695,55 @@ class DbusHelper:
         # them. See ext/velib_python/vedbus.py:578.
         return True if result else None
 
-    def callback_soc_reset_to(self, path, value) -> int:
-        """
-        Callback function to set the value to reset the state of charge (SoC) to.
+    def callback_soc_reset_to(self, path, value) -> bool:
+        """Stage a percentage without sending a command to the BMS."""
+        try:
+            target = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not 0 <= target <= 100:
+            return False
+        self.callback_value_reset_soc_to = target
+        return True
 
-        This function sets the value to reset the SoC to by updating the settings on the D-Bus.
+    def callback_soc_reset_to_apply(self, path, value) -> bool:
+        """Snapshot the staged value only on an explicit Apply."""
+        from gi.repository import GLib
 
-        :param path: The D-Bus path where the SoC reset value should be set.
-        :param value: The SoC value to reset to.
-        :return: The SoC value to reset to, constrained between 0 and 100
-        """
-        self.callback_value_reset_soc_to = min(max(value, 0), 100)
-        return self.callback_value_reset_soc_to
+        try:
+            trigger = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if trigger == 0:
+            return True
+        if trigger != 1:
+            return False
 
-    def callback_soc_reset_to_apply(self, path, value) -> int:
-        """
-        Callback function to reset the state of charge (SoC) to a specific value.
-
-        This function resets the SoC to a specific value by updating the settings on the D-Bus.
-        It logs the result of the operation and returns the new value if the operation was successful,
-        otherwise it returns None.
-
-        :param path: The D-Bus path where the SoC reset should be applied.
-        :param value: The SoC value to reset to.
-        :return: The SoC value if the operation was successful, otherwise None.
-        """
-        if value != 0:
+        target = self.callback_value_reset_soc_to
+        if not 0 <= target <= 100:
+            return False
+        try:
             if utils.SOC_CALCULATION:
-                self.battery.soc_calc = self.callback_value_reset_soc_to
-                self.battery.soc_calc_capacity_remain = None  # reset SOC calculation cache, since SOC was force set
-                logger.info(f"SOC reset to {self.battery.soc_calc}% by user")
-            else:
-                self.battery.callback_soc_reset_to(path, value)
+                self.battery.soc_calc = target
+                self.battery.soc_calc_capacity_remain = None
+            elif not self.battery.callback_soc_reset_to(path, target):
+                return False
+        except Exception:
+            logger.exception("SoC reset request failed")
+            return False
 
-        return 0
+        def rearm():
+            # SetValue stores the trigger after this callback returns. Bypass
+            # the proxy cache because external writes do not update it.
+            try:
+                service = getattr(self._dbusservice, "_svc", self._dbusservice)
+                service["/Settings/ResetSocToApply"] = 0
+            except Exception:
+                logger.exception("Could not re-arm ResetSocToApply")
+            return False
+
+        GLib.idle_add(rearm)
+        return True
 
     # save current battery states to dbus
     def save_current_battery_state(self) -> bool:
