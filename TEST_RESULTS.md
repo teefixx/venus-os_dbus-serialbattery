@@ -40,3 +40,9 @@ All 150 tests passed on Python 3.14. Bash syntax passed for install.sh, and Blac
 The 12 new tests exercise menu 7 and --tfx in temporary directories with simulated firmware, mount state, download, supervisor and D-Bus. They cover v3.80~20, v3.80~21, v3.80 and v3.90~19, malformed resources, missing product integration, a conflicting plugin, late failure cleanup, matching plugin reuse on success and failure, and updates with customized or disabled GUI. Update checks include bytes, inode and modification time of protected files.
 
 An additional isolated v3.90~19 check used the full staged package and driver config validation with platform stubs. No live installation, on-device GUI rendering, web rendering or firmware reboot was tested.
+
+## Serial-only package e845c738660bd8dd81d6369c4f02ec00b54c6bd2
+
+All 83 tests in the reduced suite passed on Python 3.14. The previous 150 included 70 tests for retired drivers. Three new cases cover the package contents, successful migration with modified and linked files, and preservation of old files on restart failure. Shell syntax, Black and Flake8 checks passed on the changed scripts and Python files.
+
+A separate isolated migration used the complete ed5b7b6 driver, the reduced package, platform stubs and two simulated services. Both restarts passed in order. The first run removed 374 known files (62.73 MiB) and kept the verified backup. A second run removed zero files. A clean install using the full reduced package also passed. No live Venus OS update, hardware communication or CPU and RAM measurement was performed for this revision.

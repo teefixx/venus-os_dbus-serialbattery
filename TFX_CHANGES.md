@@ -33,3 +33,9 @@ These changes are specific to the TFX serial profile. Review the upstream poll l
 ## GUI v2 on first installation
 
 [fe5388e](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/fe5388eb2b83c04fa76ba794aa6960d8e54dae5e) fixes the serial-only first install in dbus-serialbattery/install.sh. A clean installation enables customizations and registers the bundled plugin on firmware supporting the GUI v2 API. It uses the same version threshold and destination as upstream custom-gui-install.sh without invoking legacy GUI setup. Existing installations retain their local plugin, QML and configuration. Review the version threshold, resource format, page names and destination on upstream merges. Regression tests are in tests/test_tfx_gui_install.py.
+
+## Serial Daly package consolidation
+
+[e845c73](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/e845c738660bd8dd81d6369c4f02ec00b54c6bd2) removes unrelated BMS protocols, standalone entry points, BLE, CAN, MQTT and Modbus libraries, old GUI builds and unrelated test fixtures from tfx-custom. The bundled GUI v2 plugin, Victron D-Bus modules, overlay support, serial service, release hooks, licensing and original history remain. The installer and management scripts no longer depend on the removed packages. Configuration keys remain accepted for compatibility with existing config.ini files. The serial Daly polling code and DVCC calculations are unchanged.
+
+The migration inventory in dbus-serialbattery/tfx-legacy.sha256 records stock file hashes from ed5b7b6. Keep these hashes for upgrades from older versions. Review any upstream import, service or plugin change before merging. See INSTALL_TFX.md for migration and TEST_RESULTS.md for coverage.
