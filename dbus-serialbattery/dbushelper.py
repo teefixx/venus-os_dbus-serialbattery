@@ -4,7 +4,7 @@ import os
 import platform
 import dbus
 import traceback
-from time import sleep, time
+from time import monotonic, sleep, time
 from utils import logger
 import utils
 from xml.etree import ElementTree
@@ -957,31 +957,17 @@ class DbusHelper:
                     self.battery.setup_external_sensor()
 
             if result:
-                # reset error count, if last error was more than 60 seconds ago
-                if self.error["count"] > 0 and self.error["timestamp_last"] < int(time()) - 60:
-                    self.error["cleared"] = True
-                    self.error["count"] = 0
-                    self.error["timestamp_first"] = None
-                    self.error["timestamp_last"] = None
-
-                    # reset BMS cable alarm
+                # A successful cycle ends a continuous outage immediately.
+                # Historical errors belong in diagnostics, not the safety timer.
+                if self.error["count"]:
+                    if not self.error["cleared"]:
+                        logger.info("Battery reconnected")
+                    self.error.update(cleared=True, count=0, timestamp_first=None, timestamp_last=None)
                     self.bms_cable_alarm = 0
-
-                    # show info that battery is reconnected and stable again
-                    logger.info(">>> Battery reconnected <<<")
-
-                self.battery.online = True
-                if self.error["count"] > 0:
-                    seconds_since_first_error = int(time()) - self.error["timestamp_first"]
-                    self.battery.connection_info = (
-                        f"Connected ({self.error['count']} errors in the last {self.battery.get_seconds_to_string(seconds_since_first_error, 3)})"
-                    )
-                else:
-                    self.battery.connection_info = "Connected"
-
-                # reset cell voltages good
-                if self.cell_voltages_good is not None:
                     self.cell_voltages_good = None
+                    self.disconnect_threshold = None
+                self.battery.online = True
+                self.battery.connection_info = "Connected"
 
                 # Calculate the values for the battery
                 self.battery.set_calculated_data()
@@ -1021,25 +1007,21 @@ class DbusHelper:
                     self.battery.state = 9
 
             else:
-                # update error variables
+                now = monotonic()
                 if self.error["count"] == 0:
-                    self.error["timestamp_first"] = int(time())
+                    self.error["timestamp_first"] = now
 
                 self.error["count"] += 1
-                self.error["timestamp_last"] = int(time())
+                self.error["timestamp_last"] = now
 
                 # show errors only if there are more than 1
                 if self.error["count"] > 1:
-                    time_since_first_error = self.error["timestamp_last"] - self.error["timestamp_first"]
-
-                    # check if the cell voltages are good to go for some minutes
-                    if self.cell_voltages_good is None:
-                        self.cell_voltages_good = (
-                            True
-                            if self.battery.get_min_cell_voltage() > utils.BLOCK_ON_DISCONNECT_VOLTAGE_MIN
-                            and self.battery.get_max_cell_voltage() < utils.BLOCK_ON_DISCONNECT_VOLTAGE_MAX
-                            else False
-                        )
+                    time_since_first_error = int(now - self.error["timestamp_first"])
+                    low = self.battery.get_min_cell_voltage()
+                    high = self.battery.get_max_cell_voltage()
+                    # Never grant an extended grace period for missing or inconsistent data.
+                    valid = low is not None and high is not None and utils.BLOCK_ON_DISCONNECT_VOLTAGE_MIN < low <= high < utils.BLOCK_ON_DISCONNECT_VOLTAGE_MAX
+                    self.cell_voltages_good = valid and self.cell_voltages_good is not False
 
                     # set disconnect threshold time
                     if self.disconnect_threshold is None:
@@ -1048,7 +1030,7 @@ class DbusHelper:
                     # if the battery did not update in 10 second, it's assumed to be offline
                     if time_since_first_error >= RETRY_CYCLE_SHORT_COUNT:
 
-                        if self.battery.online and self.error["cleared"]:
+                        if self.error["cleared"]:
                             # set battery offline
                             self.battery.online = False
                             self.error["cleared"] = False
@@ -1066,18 +1048,7 @@ class DbusHelper:
                                     + ("" if self.cell_voltages_good else " NOT")
                                     + " in a safe threshold to proceed with charging/discharging without communication to the battery."
                                 )
-                                logger.error(
-                                    "    |- "
-                                    + f"Min cell voltage: {self.battery.get_min_cell_voltage():.3f} > "
-                                    + f"Min Threshold: {utils.BLOCK_ON_DISCONNECT_VOLTAGE_MIN:.3f} --> "
-                                    + ("OK" if self.battery.get_min_cell_voltage() > utils.BLOCK_ON_DISCONNECT_VOLTAGE_MIN else "NOT OK")
-                                )
-                                logger.error(
-                                    "    |- "
-                                    + f"Max cell voltage: {self.battery.get_max_cell_voltage():.3f} < "
-                                    + f"Max threshold: {utils.BLOCK_ON_DISCONNECT_VOLTAGE_MAX:.3f} --> "
-                                    + ("OK" if self.battery.get_max_cell_voltage() < utils.BLOCK_ON_DISCONNECT_VOLTAGE_MAX else "NOT OK")
-                                )
+                                logger.error("Cell voltage range during disconnect: %s to %s V", low, high)
 
                             self.battery.init_values()
 
@@ -1108,6 +1079,7 @@ class DbusHelper:
                         recovery_failed = True
 
             # publish all the data from the battery object to dbus
+            self._dbusservice["/Connected"] = int(bool(self.battery.online))
             self.publish_dbus()
 
             # upload telemetry data

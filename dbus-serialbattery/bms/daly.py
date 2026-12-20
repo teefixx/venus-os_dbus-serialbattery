@@ -83,7 +83,10 @@ class Daly(Battery):
         """
         result = False
         try:
-            with open_serial_port(self.port, self.baud_rate) as ser:
+            port = open_serial_port(self.port, self.baud_rate)
+            if port is None:
+                return False
+            with port as ser:
                 result = self.read_status_data(ser)
                 # get first data to show in startup log, only if result is true
                 result = result and self.read_soc_data(ser)
@@ -119,7 +122,10 @@ class Daly(Battery):
 
         # Open serial port to be used for all data reads instead of opening multiple times
         try:
-            with open_serial_port(self.port, self.baud_rate) as ser:
+            port = open_serial_port(self.port, self.baud_rate)
+            if port is None:
+                return False
+            with port as ser:
                 result = self.read_soc_data(ser)
                 if self.runtime > 0.200:  # TROUBLESHOOTING for no reply errors
                     logger.debug("  |- refresh_data: read_soc_data - result: " + str(result) + " - runtime: " + str(f"{self.runtime:.1f}") + "s")
@@ -161,7 +167,7 @@ class Daly(Battery):
                 self.write_charge_discharge_mos(ser)
 
         except OSError:
-            logger.warning("Couldn't open serial port")
+            return False
 
         if not result:  # TROUBLESHOOTING for no reply errors
             logger.info(f"refresh_data: result: {result}." + " If you don't see this warning very often, you can ignore it.")
@@ -208,49 +214,21 @@ class Daly(Battery):
 
     def read_soc_data(self, ser):
 
-        result = True
-        read_tries = 1
-
-        # try to read data 3 times
-        while read_tries <= 3:
-            read_tries += 1
-            soc_data = self.request_data(ser, self.command_soc)
-
-            # check if connection success
-            if soc_data is False:
-                # if no data received, skip the rest of the loop and try again
+        for _ in range(3):
+            data = self.request_data(ser, self.command_soc)
+            if data is False:
                 continue
-
-            voltage, tmp, current, soc = unpack_from(">hhhh", soc_data)
-
-            voltage = voltage / 10
+            voltage, _, current, soc = unpack_from(">hhhh", data)
+            voltage /= 10
             current = (current - self.CURRENT_ZERO_CONSTANT) / -10 * INVERT_CURRENT_MEASUREMENT
-            soc = soc / 10
-
-            # check if voltage is between threshold
-            if 8 <= voltage <= 70:
-                self.voltage = voltage
-            else:
-                result = False
-
-            # check if current is between threshold
-            if abs(current) < 1000:
-                # apply exponential smoothing on the flickering current measurement
-                self.current = (0.1 * current) + (0.9 * (0 if self.current is None else self.current))
-            else:
-                result = False
-
-            # check if soc is between threshold
-            if 0 <= soc <= 100:
-                self.soc = soc
-            else:
-                result = False
-
-            if result:
-                return True
-
-            logger.warning(f"read_soc_data - try #{read_tries}: voltage: {voltage}, current: {current}, soc: {soc}")
-
+            soc /= 10
+            if not (8 <= voltage <= 70 and abs(current) < 1000 and 0 <= soc <= 100):
+                continue
+            # Only commit a complete valid sample, including the smoothing state.
+            self.voltage = voltage
+            self.current = 0.1 * current + 0.9 * (self.current or 0)
+            self.soc = soc
+            return True
         return False
 
     def read_alarm_data(self, ser):
@@ -742,6 +720,8 @@ class Daly(Battery):
                 return False
 
         reply += ser.read(12)
+        if len(reply) != 13:
+            return False
         capture_raw_data(ser.port, "rx", reply)
         try:
             _, id, cmd, length = unpack_from(">BBBB", reply)
