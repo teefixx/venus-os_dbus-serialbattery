@@ -57,6 +57,21 @@ class Daly(Battery):
         self.trigger_force_disable_charge = None
         self.keep_open = True
         self._serial = None
+        self._last_success = None
+        self._total_seconds = 0.0
+        self._opened = False
+        self.diagnostics = dict(
+            SuccessfulPolls=0,
+            FailedPolls=0,
+            ConsecutiveFailures=0,
+            InvalidFrames=0,
+            Timeouts=0,
+            ChecksumErrors=0,
+            Reconnects=0,
+            LastSuccessAgeSeconds=-1,
+            LastSuccessDurationMs=-1,
+            AveragePollMs=0,
+        )
         self._next_balance = 0.0
         self._failed_cycles = 0
         # list of available callbacks, in order to display the buttons in the GUI
@@ -109,7 +124,6 @@ class Daly(Battery):
                 # get first data to show in startup log, only if result is true
                 result = result and self.read_soc_data(ser)
                 result = result and self.read_battery_code(ser)
-                # returns always true
                 result = result and self.get_settings(ser)
 
         except Exception:
@@ -132,8 +146,9 @@ class Daly(Battery):
     def get_settings(self, ser):
         self.read_capacity(ser)
         self.read_production_date(ser)
-
-        return True
+        # Without a serial code the inherited identifier needs a numeric capacity.
+        # Retry detection instead of registering an invented identity.
+        return bool(self.custom_field) or self.capacity is not None
 
     def disconnect(self):
         port, self._serial = self._serial, None
@@ -145,13 +160,18 @@ class Daly(Battery):
                 logger.debug("Daly port already gone")
 
     def refresh_data(self):
+        started = monotonic()
+        stats = self.diagnostics
         success = False
         try:
             if self._serial is None:
-                self._serial = open_serial_port(self.port, self.baud_rate)
+                self._serial = open_serial_port(self.port, self.baud_rate, polling=True)
                 if self._serial is None:
                     return False
                 self._serial.write_timeout = 0.5
+                if self.keep_open and self._opened:
+                    stats["Reconnects"] += 1
+                self._opened = True
             ser = self._serial
             # Always poll alarms, permissions and all Node-RED measurements.
             success = self.read_soc_data(ser)
@@ -175,7 +195,15 @@ class Daly(Battery):
             self.disconnect()
             return False
         finally:
+            now = monotonic()
+            elapsed = now - started
+            self._total_seconds += elapsed
+            stats["SuccessfulPolls" if success else "FailedPolls"] += 1
+            total = stats["SuccessfulPolls"] + stats["FailedPolls"]
+            stats["AveragePollMs"] = round(self._total_seconds * 1000 / total)
             if success:
+                self._last_success = now
+                stats["LastSuccessDurationMs"] = round(elapsed * 1000)
                 self._failed_cycles = 0
             else:
                 # Never replay a command after losing contact with a device.
@@ -185,6 +213,9 @@ class Daly(Battery):
                 self._failed_cycles += 1
                 if self._failed_cycles == 1 or self._failed_cycles % 60 == 0:
                     logger.warning("Daly poll failed on %s (%d consecutive)", self.port, self._failed_cycles)
+            stats["ConsecutiveFailures"] = self._failed_cycles
+            if self._last_success is not None:
+                stats["LastSuccessAgeSeconds"] = int(now - self._last_success)
             if not self.keep_open or (self._failed_cycles and self._failed_cycles % 3 == 0):
                 self.disconnect()
 
@@ -457,7 +488,7 @@ class Daly(Battery):
             self.capacity = capacity / 1000
             return True
         else:
-            self.capacity = BATTERY_CAPACITY if not None else 0
+            self.capacity = BATTERY_CAPACITY
             return False
 
     def read_production_date(self, ser):
@@ -500,6 +531,8 @@ class Daly(Battery):
                     " ",
                     (battery_code.replace("\x00", " ").strip()),
                 )
+                if self.custom_field:
+                    return True
 
         return True
 
@@ -676,10 +709,12 @@ class Daly(Battery):
         deadline = monotonic() + timeout
         while not ser.read_until(b"\xa5", size=64).endswith(b"\xa5"):
             if monotonic() >= deadline:
+                self.diagnostics["Timeouts"] += 1
                 return False
         reply = bytearray(b"\xa5")
         while len(reply) < 13:
             if monotonic() >= deadline:
+                self.diagnostics["Timeouts"] += 1
                 return False
             reply.extend(ser.read(13 - len(reply)))
         capture_raw_data(ser.port, "rx", reply)
@@ -691,11 +726,13 @@ class Daly(Battery):
         # logger.info(f"reply: {bytearray_to_string(reply)}")  # debug
 
         if (63 + id) != self.address[0] or length != 8 or cmd != expected_reply[0]:
+            self.diagnostics["InvalidFrames"] += 1
             logger.debug(f"read_sentence {bytearray_to_string(expected_reply)}: wrong header")
             return False
 
         chk = unpack_from(">B", reply, 12)[0]
         if sum(reply[:12]) & 0xFF != chk:
+            self.diagnostics["ChecksumErrors"] += 1
             logger.debug(f"read_sentence {bytearray_to_string(expected_reply)}: wrong checksum")
             return False
 

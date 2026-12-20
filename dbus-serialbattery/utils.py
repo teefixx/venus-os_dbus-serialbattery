@@ -947,7 +947,7 @@ def wrap_modbus_capture(instrument: object, port: Any) -> object:
     return instrument
 
 
-def open_serial_port(port: str, baud: int) -> Union[serial.Serial, None]:
+def open_serial_port(port: str, baud: int, *, polling: bool = False) -> Union[serial.Serial, None]:
     """
     Open a serial port.
 
@@ -955,12 +955,13 @@ def open_serial_port(port: str, baud: int) -> Union[serial.Serial, None]:
     :param baud: Baud rate
     :return: Opened serial port or None if failed
     """
-    tries = 3
+    tries = 1 if polling else 3
     while tries > 0:
         try:
             return serial.Serial(port, baudrate=baud, timeout=0.1)
         except serial.SerialException as e:
-            logger.error(e)
+            if not polling:
+                logger.error(e)
             tries -= 1
     return None
 

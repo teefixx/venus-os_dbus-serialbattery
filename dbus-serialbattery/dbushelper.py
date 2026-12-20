@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import sys
+import logging
 import os
 import platform
 import dbus
@@ -916,6 +917,9 @@ class DbusHelper:
 
         self._dbusservice.add_path("/JsonData", None, writeable=False)
 
+        for key, value in getattr(self.battery, "diagnostics", {}).items():
+            self._dbusservice.add_path("/Diagnostics/" + key, value, writeable=False)
+
         # register VeDbusService after all paths where added
         # https://github.com/victronenergy/velib_python/commit/494f9aef38f46d6cfcddd8b1242336a0a3a79563
         # https://github.com/victronenergy/velib_python/commit/88a183d099ea5c60139e4d7494f9044e2dedd2d4
@@ -1080,6 +1084,8 @@ class DbusHelper:
 
             # publish all the data from the battery object to dbus
             self._dbusservice["/Connected"] = int(bool(self.battery.online))
+            for key, value in getattr(self.battery, "diagnostics", {}).items():
+                self._dbusservice["/Diagnostics/" + key] = value
             self.publish_dbus()
 
             # upload telemetry data
@@ -1433,7 +1439,7 @@ class DbusHelper:
             )
             self.last_seen_saved_last_time = int(time())
 
-        if self.battery.soc is not None:
+        if logger.isEnabledFor(logging.DEBUG) and self.battery.soc is not None:
             logger.debug("logged to dbus [%s]" % str(round(self.battery.soc, 2)))
             self.battery.log_cell_data()
 

@@ -1,0 +1,157 @@
+"""Offline serial and Venus contract checks. No system bus or hardware."""
+
+import runpy
+import sys
+from pathlib import Path
+from struct import pack
+from unittest.mock import MagicMock, Mock, patch
+
+import utils
+from bms.daly import Daly, detect_daly
+from dbushelper import DbusHelper
+
+
+def battery():
+    return Daly("mock", 9600, b"@")
+
+
+def test_daly_only():
+    with patch("bms.daly.Daly") as device, patch("bms.daly.sleep"):
+        device.return_value.test_connection.return_value = False
+        assert detect_daly("mock") is None
+        assert [c.args for c in device.call_args_list] == [("mock", 9600, b"@"), ("mock", 9600, b"\x80")] * 3
+
+
+def test_registration():
+    h = object.__new__(DbusHelper)
+    h.battery = b = battery()
+    b.capacity = 100
+    b.request_data = Mock(return_value=pack(">bb??bhx", 16, 2, True, True, 0, 3))
+    assert b.read_status_data(None)
+    h.setup_instance = Mock(return_value=True)
+    h._dbusservice = MagicMock()
+    h.instance = h.callback_value_reset_soc_to = 0
+    h.settings = {"CustomName": "Test"}
+    h._dbusname = h.bms_id = "mock"
+    with patch.object(utils, "BATTERY_CELL_DATA_FORMAT", 1):
+        assert h.setup_vedbus()
+    paths = {c.args[0]: c.kwargs for c in h._dbusservice.add_path.call_args_list}
+    required = set(
+        """/Capacity /ConsumedAmphours /CustomName /Dc/0/Current /Dc/0/Power /Dc/0/Temperature
+        /Dc/0/Voltage /DeviceName /History/ChargeCycles /InstalledCapacity /Io/AllowToCharge /Io/AllowToDischarge
+        /Settings/ResetSocTo /Settings/ResetSocToApply /Soc /System/MaxCellVoltage /System/MaxVoltageCellId
+        /System/MinCellVoltage /System/MinVoltageCellId /Voltages/Diff""".split()
+    )
+    required.update(f"/Voltages/Cell{i}" for i in range(1, 17))
+    assert len(required) == 36 and required <= paths.keys()
+    for path in ("/CustomName", "/Settings/ResetSocTo", "/Settings/ResetSocToApply"):
+        assert paths[path]["writeable"] and callable(paths[path]["onchangecallback"])
+    for key in b.diagnostics:
+        assert paths["/Diagnostics/" + key]["writeable"] is False
+
+
+def test_loss_and_recovery():
+    h = object.__new__(DbusHelper)
+    h.battery = b = MagicMock(online=True, state=9, error_code_last_reset_check=0, diagnostics={})
+    b.get_min_cell_voltage.return_value = b.get_max_cell_voltage.return_value = None
+    b.temperature_1 = b.temperature_2 = b.temperature_3 = b.temperature_4 = b.temperature_mos = None
+    h.error = dict(cleared=True, count=0, timestamp_first=None, timestamp_last=None)
+    h.cell_voltages_good = h.disconnect_threshold = None
+    h.publish_dbus = Mock()
+    h.telemetry_upload = Mock()
+    h._dbusservice = {}
+    loop = Mock()
+    with patch("dbushelper.monotonic") as clock, patch.object(utils, "BLOCK_ON_DISCONNECT", False):
+        for t, ok, online in [(0, False, 1), (1, True, 1), (12, False, 1), (13, False, 1), (22, False, 0), (23, True, 1), (26, False, 1), (86, False, 0)]:
+            clock.return_value = t
+            b.refresh_data.return_value = ok
+            h.publish_battery(loop)
+            assert h._dbusservice["/Connected"] == online
+            assert loop.quit.call_count == int(t == 86)
+    assert h._dbusservice["/Alarms/BmsCable"] == 2
+
+
+def simulated():
+    b = battery()
+    for name in ("soc_data", "fed_data", "cell_voltage_range_data", "alarm_data", "temperature_range_data", "balance_state", "cells_volts"):
+        setattr(b, "read_" + name, Mock(return_value=True))
+    return b
+
+
+def test_poll_budget():
+    b = simulated()
+    with patch("bms.daly.open_serial_port") as port, patch("bms.daly.monotonic") as clock:
+        for tick in range(60):
+            clock.return_value = tick
+            assert b.refresh_data()
+        assert port.call_count == 1
+        assert b.read_balance_state.call_count == 12
+        assert b.read_cells_volts.call_count == b.read_alarm_data.call_count == 60
+        assert b.diagnostics["SuccessfulPolls"] == 60
+        b.disconnect()
+        port.return_value.close.assert_called_once()
+
+
+def test_reopen():
+    b = simulated()
+    b.read_soc_data.side_effect = [False, False, False, True, OSError(), True]
+    with patch("bms.daly.open_serial_port") as port:
+        assert [b.refresh_data() for _ in range(6)] == [False] * 3 + [True, False, True]
+        assert port.call_count == 3
+        assert b.diagnostics["Reconnects"] == 2
+        assert b.diagnostics["FailedPolls"] == 4
+        assert b.diagnostics["ConsecutiveFailures"] == 0
+
+
+def test_frames():
+    b = battery()
+    ser = Mock(port="mock")
+    ser.read_until.return_value = b"\xa5"
+    data = bytes([1, 144, 8]) + bytes(8)
+    frame = data + bytes([(165 + sum(data)) & 255])
+    ser.read.side_effect = [frame[:2], frame[2:], data + b"\0", bytes(12)]
+    assert b.read_sentence(ser, b"\x90") == bytes(8)
+    assert not b.read_sentence(ser, b"\x90")
+    assert not b.read_sentence(ser, b"\x90")
+    ser.read_until.return_value = b""
+    assert not b.read_sentence(ser, b"\x90", timeout=0)
+    assert [b.diagnostics[k] for k in ("Timeouts", "InvalidFrames", "ChecksumErrors")] == [1, 1, 1]
+
+
+def test_retry_and_atomic_cells():
+    b = battery()
+    b.request_data = Mock(side_effect=[pack(">hhhh", 512, 0, 30000, n) for n in (1100, 750)])
+    assert b.read_soc_data(None) and b.soc == 75
+    b.cells = [Mock(voltage=3.2) for _ in range(4)]
+    b.cell_count = 4
+    b.request_data = Mock(return_value=pack(">Bhhhx", 1, 3300, 3300, 3300) * 2)
+    assert not b.read_cells_volts(None)
+    assert all(c.voltage == 3.2 for c in b.cells)
+
+
+def test_one_shot():
+    with patch.object(sys.modules["dbus.mainloop.glib"], "DBusGMainLoop", create=True):
+        main = runpy.run_path(str(Path(__file__).parents[1] / "dbus-serialbattery/dbus-serialbattery.py"))
+    poll = main["poll_battery"]
+    with patch.dict(poll.__globals__, monotonic=Mock(side_effect=[0, 0.25, 1, 3])), patch.object(main["GLib"], "timeout_add") as timer:
+        for delay in (750, 50):
+            assert poll(Mock(), {0: Mock()}, 1000) is False
+            assert timer.call_args.args[0] == delay
+        assert timer.call_count == 2
+
+
+def test_no_fallback_identity_without_capacity():
+    b = battery()
+    b.request_data = Mock(return_value=False)
+    assert not b.get_settings(None)
+    b.custom_field = "test"
+    assert b.get_settings(None)
+    assert b.unique_identifier() == "test"
+
+
+def test_unavailable_port():
+    b = battery()
+    with patch.object(utils.serial, "Serial", side_effect=utils.serial.SerialException("missing")) as port:
+        assert not b.refresh_data()
+        assert port.call_count == 1
+        assert b.diagnostics["FailedPolls"] == 1
