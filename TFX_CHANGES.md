@@ -29,3 +29,7 @@ These changes are specific to the TFX serial profile. Review the upstream poll l
 ## Automatic installation mode
 
 [9d52b0f](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/9d52b0fa259303376f02fceff07129575d9f6999) removes the existing-installation prerequisite in dbus-serialbattery/install.sh. Menu 7 and --tfx share one entry point. On clean systems the installer registers serial discovery with the packaged overlay helper and upstream service template. Existing systems keep the verified backup and sequential update procedure. Device and cell counts are discovered instead of requiring exactly two 16-cell devices. Check the registration rules against upstream enable.sh during future merges. See INSTALL_TFX.md and TEST_RESULTS.md.
+
+## GUI v2 on first installation
+
+[fe5388e](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/fe5388eb2b83c04fa76ba794aa6960d8e54dae5e) fixes the serial-only first install in dbus-serialbattery/install.sh. A clean installation enables customizations and registers the bundled plugin on firmware supporting the GUI v2 API. It uses the same version threshold and destination as upstream custom-gui-install.sh without invoking legacy GUI setup. Existing installations retain their local plugin, QML and configuration. Review the version threshold, resource format, page names and destination on upstream merges. Regression tests are in tests/test_tfx_gui_install.py.

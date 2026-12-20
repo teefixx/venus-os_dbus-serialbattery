@@ -32,3 +32,11 @@ The test harness redirected filesystem paths to temporary directories, simulated
 Bash syntax and 15 isolated scenarios passed. The tests covered clean setup, cancellation, incomplete and legacy installs, failed download, stale registration, incomplete overlay support, failed mount, failed registration with cleanup, old firmware, existing overlay via --tfx, one 8-cell service, two 16-cell services, rollback after second restart failure and a full staged package.
 
 The harness used temporary paths, real package configuration validation with platform stubs, simulated download, mount state and activation, simulated D-Bus and supervisor responses, and shortened polling deadlines. It checked installation files, template permissions, preservation of existing settings, update backups and service order. A real first boot, physical serial discovery and firmware upgrade remain untested.
+
+## GUI v2 first installation fe5388eb2b83c04fa76ba794aa6960d8e54dae5e
+
+All 150 tests passed on Python 3.14. Bash syntax passed for install.sh, and Black and Flake8 passed for tests/test_tfx_gui_install.py.
+
+The 12 new tests exercise menu 7 and --tfx in temporary directories with simulated firmware, mount state, download, supervisor and D-Bus. They cover v3.80~20, v3.80~21, v3.80 and v3.90~19, malformed resources, missing product integration, a conflicting plugin, late failure cleanup, matching plugin reuse on success and failure, and updates with customized or disabled GUI. Update checks include bytes, inode and modification time of protected files.
+
+An additional isolated v3.90~19 check used the full staged package and driver config validation with platform stubs. No live installation, on-device GUI rendering, web rendering or firmware reboot was tested.
