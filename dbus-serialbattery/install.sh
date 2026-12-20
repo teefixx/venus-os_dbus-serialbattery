@@ -12,22 +12,13 @@ if [ ! -d "/data/apps" ]; then
     mkdir -p /data/apps
 fi
 
-# check if at least 70 MB free space is available on the data partition
-# - size of dbus-serialbattery app is about 50 MB
-# - size of unzipped GUIv2 wasm is about 15 MB
 freeSpace=$(df -m /data/apps | awk 'NR==2 {print $4}')
-if [ $freeSpace -lt 70 ]; then
-    echo
-    echo
-    echo "ERROR: Not enough free space on the /data partition. At least 50 MB are required."
-    echo
-    echo "       Free up some space and try again."
-    echo
-    echo
-    exit 1
-fi
-
-
+function check_upstream_space {
+    if [[ ! "$freeSpace" =~ ^[0-9]+$ ]] || (( freeSpace < 70 )); then
+        echo "ERROR: At least 70 MB required on /data for the selected upstream package." >&2
+        exit 1
+    fi
+}
 
 function backup_config {
     # backup config.ini
@@ -249,8 +240,8 @@ install_tfx() (
         echo "Incomplete installation. Restore config.ini before updating." >&2
         exit 1
     fi
-    if [[ ! "$freeSpace" =~ ^[0-9]+$ ]] || (( freeSpace < 160 )); then
-        echo "TFX needs at least 160 MB free on /data plus space for a full backup." >&2
+    if [[ ! "$freeSpace" =~ ^[0-9]+$ ]] || (( freeSpace < 16 )); then
+        echo "TFX needs at least 16 MB free on /data plus space for a full backup." >&2
         exit 1
     fi
     command -v svc >/dev/null
@@ -260,7 +251,10 @@ install_tfx() (
     curl -fSL --retry 2 --connect-timeout 20 --max-time 180 "$url" -o "$work/tfx.tar.gz"
     tar -xzf "$work/tfx.tar.gz" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
     source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
-    bash -n "$source/install.sh"
+    for script in install enable disable restart uninstall custom-gui-install custom-gui-uninstall; do
+        bash -n "$source/$script.sh"
+    done
+    test -s "$source/tfx-legacy.sha256"
     grep -q "^install_tfx()" "$source/install.sh"
     if (( first )); then
         printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$source/config.ini"
@@ -272,8 +266,15 @@ m = runpy.run_path("dbus-serialbattery.py")
 if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
     raise SystemExit("Invalid serial Daly configuration")')
     if (( first )); then
+        rm "$source/tfx-legacy.sha256"
         tfx_first_install "$source" "$app" "$work"
         exit 0
+    fi
+    local current_size
+    current_size=$(du -sk "$app" | awk 'NR==1 {print int($1/1024)+1}')
+    if [[ ! "$current_size" =~ ^[0-9]+$ ]] || (( freeSpace < current_size + 16 )); then
+        echo "Not enough space for the backup and update." >&2
+        exit 1
     fi
     backup=$(mktemp -d "/data/tfx-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")
     cp -a "$app" "$backup/"
@@ -281,6 +282,7 @@ if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
     echo "Verified backup: $backup/dbus-serialbattery"
     python3 -B - "$app" "$source" "$backup/dbus-serialbattery" <<'TFX_UPDATE'
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -293,7 +295,79 @@ import dbus
 app, source, backup = map(Path, sys.argv[1:])
 lock = os.open(app, os.O_RDONLY)
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-files = "bms/daly.py bms/jkbms_pb.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh standalone_serialbattery.py utils.py".split()
+files = "bms/daly.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh utils.py".split()
+# The migration inventory comes from the previous TFX tree, not the live system.
+# Unknown files, local changes, links, GUI files and configuration are never swept.
+def digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(131072), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+helpers = set("enable.sh disable.sh restart.sh uninstall.sh custom-gui-install.sh custom-gui-uninstall.sh".split())
+obsolete = set("standalone_README.md standalone_helper.py standalone_serialbattery.py standalone_serialbattery_test.py aiobmsble_scan_batteries.py utils_can.py utils_ble.py".split())
+inventory = {}
+for line in (source / "tfx-legacy.sha256").read_text().splitlines():
+    expected, name = line.split("  ", 1)
+    rel = Path(name)
+    if (str(rel) != name or rel.is_absolute() or ".." in rel.parts or name in files or name in inventory
+            or not (name in helpers or name in obsolete or name.startswith(("bms/", "ext/")))):
+        raise ValueError("Invalid migration path: " + name)
+    inventory[name] = expected
+
+if not helpers.issubset(inventory):
+    raise ValueError("Incomplete migration inventory")
+pending = []
+keep_web = False
+for name, expected in inventory.items():
+    live, saved, incoming = app / name, backup / name, source / name
+    if not live.exists() and not live.is_symlink():
+        continue
+    regular = all(p.is_file() and p.resolve() == p for p in (live, saved))
+    if name in helpers and regular and live.read_bytes() == incoming.read_bytes():
+        continue
+    if not regular or digest(live) != expected or digest(saved) != expected:
+        print("Preserving non-standard file:", name)
+        if name in ("enable.sh", "custom-gui-install.sh"):
+            keep_web = True
+        continue
+    if name in helpers:
+        files.append(name)
+    elif not incoming.exists():
+        pending.append(name)
+
+
+def prune():
+    count = size = 0
+    parents = set()
+    for name in pending:
+        if keep_web and name.startswith("ext/venus-os_dbus-serialbattery_gui-v2/"):
+            continue
+        path = app / name
+        try:
+            if path.resolve() != path or not path.is_file() or digest(path) != inventory[name]:
+                print("Preserving changed file:", name)
+                continue
+            length = path.stat().st_size
+            path.unlink()
+            count += 1
+            size += length
+            parent = path.parent
+            while parent != app:
+                parents.add(parent)
+                parent = parent.parent
+        except OSError as exc:
+            print("Cleanup skipped:", name, exc)
+    for parent in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+        try:
+            parent.rmdir()  # Only empty directories left by this migration.
+        except OSError:
+            pass
+    print("Removed %d obsolete files (%.2f MiB). Verified backup retained." % (count, size / 1048576))
+
+
 for root in (app, source, backup):
     if (root / "bms").is_symlink():
         raise SystemExit("Unexpected bms symlink")
@@ -409,6 +483,8 @@ except BaseException:
     for service in reversed(started):
         restart(service, False)
     raise
+# No obsolete files are removed until all restarts and verification have passed.
+prune()
 TFX_UPDATE
     echo "Installed teefixx/tfx-custom. All detected Daly services online."
 )
@@ -486,7 +562,7 @@ if [ -z "$1" ]; then
                 ;;
             "TFX - teefixx/tfx-custom (automatic install or update)")
                 if [[ -e /data/apps/dbus-serialbattery ]]; then
-                    echo "Update existing driver with backup and sequential Daly restarts."
+                    echo "Back up, update and restart Daly services one at a time, then remove verified legacy files."
                 else
                     echo "First install with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check battery limits before connecting."
                 fi
@@ -555,6 +631,7 @@ if [[ "$version" == tfx ]]; then
     exit $?
 fi
 [[ -n "$version" ]] || exit 1
+check_upstream_space
 if [[ -f /data/apps/dbus-serialbattery/TFX_INSTALLED ]] || grep -qs "^install_tfx()" /data/apps/dbus-serialbattery/install.sh; then
     read -r -p "This replaces TFX with a non-TFX package. Type REPLACE to continue: " answer || exit 1
     [[ "$answer" == REPLACE ]] || exit 1

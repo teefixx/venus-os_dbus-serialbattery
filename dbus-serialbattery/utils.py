@@ -8,7 +8,7 @@ import logging.handlers
 import re
 import sys
 from pathlib import Path
-from struct import Struct, unpack_from
+from struct import Struct
 from time import sleep
 from typing import List, Any, Callable, Optional, Union
 
@@ -39,13 +39,11 @@ logger = logging.getLogger("SerialBattery")
 
 PATH_CONFIG_DEFAULT: str = "config.default.ini"
 PATH_CONFIG_USER: str = "config.ini"
-PATH_BMS_DETECTION_CACHE: str = "bms_detection_cache.json"
 
 config = configparser.ConfigParser()
 path = Path(__file__).parents[0]
 default_config_file_path = str(path.joinpath(PATH_CONFIG_DEFAULT).absolute())
 custom_config_file_path = str(path.joinpath(PATH_CONFIG_USER).absolute())
-bms_detection_cache_file_path = str(path.joinpath(PATH_BMS_DETECTION_CACHE).absolute())
 try:
     config.read([default_config_file_path, custom_config_file_path])
 
@@ -257,10 +255,6 @@ CURRENT_MEASURED_BY_USER: list = get_list_from_config("DEFAULT", "CURRENT_MEASUR
 # this allows to calculate linear relationship between the two lists only if needed
 CURRENT_CORRECTION: bool = CURRENT_REPORTED_BY_BMS != CURRENT_MEASURED_BY_USER
 
-
-# --------- Bluetooth BMS ---------
-BLUETOOTH_USE_POLLING = get_bool_from_config("DEFAULT", "BLUETOOTH_USE_POLLING")
-BLUETOOTH_FORCE_RESET_BLE_STACK = get_bool_from_config("DEFAULT", "BLUETOOTH_FORCE_RESET_BLE_STACK")
 
 # --------- Daisy Chain Configuration (Multiple BMS on one cable) ---------
 BATTERY_ADDRESSES: list = get_list_from_config("DEFAULT", "BATTERY_ADDRESSES", str)
@@ -568,36 +562,10 @@ BATTERY_CAPACITY: float = get_float_from_config("DEFAULT", "BATTERY_CAPACITY")
 AUTO_RESET_SOC: bool = get_bool_from_config("DEFAULT", "AUTO_RESET_SOC")
 USE_BMS_DVCC_VALUES: bool = get_bool_from_config("DEFAULT", "USE_BMS_DVCC_VALUES")
 
-# -- LltJbd settings
+# Fallback threshold for Time-to-Go
 SOC_LOW_WARNING: float = get_float_from_config("DEFAULT", "SOC_LOW_WARNING")
-SOC_LOW_ALARM: float = get_float_from_config("DEFAULT", "SOC_LOW_ALARM")
-
-# -- LltJbd_Up16s settings
-UP16S_REQUIRE_DIRECT_CONNECTION: bool = get_bool_from_config("DEFAULT", "UP16S_REQUIRE_DIRECT_CONNECTION")
-
 # -- Daly settings
 INVERT_CURRENT_MEASUREMENT: int = get_int_from_config("DEFAULT", "INVERT_CURRENT_MEASUREMENT")
-
-# -- ESC GreenMeter and Lipro device settings
-GREENMETER_ADDRESS: int = get_int_from_config("DEFAULT", "GREENMETER_ADDRESS")
-LIPRO_START_ADDRESS: int = get_int_from_config("DEFAULT", "LIPRO_START_ADDRESS")
-LIPRO_END_ADDRESS: int = get_int_from_config("DEFAULT", "LIPRO_END_ADDRESS")
-LIPRO_CELL_COUNT: int = get_int_from_config("DEFAULT", "LIPRO_CELL_COUNT")
-
-# -- UBMS settings
-UBMS_CAN_MODULE_SERIES: int = get_int_from_config("DEFAULT", "UBMS_CAN_MODULE_SERIES")
-UBMS_CAN_MODULE_PARALLEL: int = get_int_from_config("DEFAULT", "UBMS_CAN_MODULE_PARALLEL")
-
-
-# --- MQTT battery instance settings
-MQTT_TOPIC: list = get_list_from_config("DEFAULT", "MQTT_TOPIC", str)
-MQTT_BROKER_ADDRESS: str = config["DEFAULT"]["MQTT_BROKER_ADDRESS"]
-MQTT_BROKER_PORT: int = get_int_from_config("DEFAULT", "MQTT_BROKER_PORT")
-MQTT_TLS_ENABLED: bool = get_bool_from_config("DEFAULT", "MQTT_TLS_ENABLED")
-MQTT_TLS_PATH_TO_CA: str = config["DEFAULT"]["MQTT_TLS_PATH_TO_CA"]
-MQTT_TLS_INSECURE: bool = get_bool_from_config("DEFAULT", "MQTT_TLS_INSECURE")
-MQTT_USERNAME: str = config["DEFAULT"]["MQTT_USERNAME"]
-MQTT_PASSWORD: str = config["DEFAULT"]["MQTT_PASSWORD"]
 
 # --------- Raw BMS data capture (for troubleshooting) ---------
 CAPTURE_RAW_DATA: bool = get_bool_from_config("DEFAULT", "BMS_CAPTURE_RAW_DATA")
@@ -701,26 +669,6 @@ def calc_step_relationship(in_value: float, in_array: List[float], out_array: Li
     return out_array[idx] if return_lower else out_array[idx - 1]
 
 
-def is_bit_set(value: Any) -> bool:
-    """
-    Check if a bit is set high or low.
-
-    :param value: Value to check
-    :return: True if bit is set, False if not
-    """
-    return value != ZERO_CHAR
-
-
-def kelvin_to_celsius(temperature: float) -> float:
-    """
-    Convert Kelvin to Celsius.
-
-    :param temperature: Temperature in Kelvin
-    :return: Temperature in Celsius
-    """
-    return temperature - 273.15
-
-
 def bytearray_to_string(data: bytearray) -> str:
     """
     Convert a bytearray to a string.
@@ -729,48 +677,6 @@ def bytearray_to_string(data: bytearray) -> str:
     :return: Converted string
     """
     return "".join(f"\\x{byte:02x}" for byte in data)
-
-
-def get_bms_detection_cache_key(port: str, address: bytearray = None) -> str:
-    """
-    Build the cache key used to store/look up the last detected BMS type for a port.
-    A port can host more than one BMS (BATTERY_ADDRESSES, CAN), so the bus address
-    - if any - is appended to keep those entries separate.
-
-    :param port: The port the BMS is connected to
-    :param address: The Modbus/CAN address of the BMS, if any
-    :return: The cache key
-    """
-    return port if not address else f"{port}#{bytearray_to_string(address)}"
-
-
-def load_bms_detection_cache() -> dict:
-    """
-    Load the cache that stores the last detected BMS type per port.
-    Returns an empty dict if the cache file does not exist or is invalid.
-
-    :return: Dictionary of cache key to BMS class name
-    """
-    try:
-        with open(bms_detection_cache_file_path, "r") as file:
-            data = json.load(file)
-            return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return {}
-
-
-def save_bms_detection_cache(cache: dict) -> None:
-    """
-    Persist the cache that stores the last detected BMS type per port.
-
-    :param cache: Dictionary of cache key to BMS class name
-    :return: None
-    """
-    try:
-        with open(bms_detection_cache_file_path, "w") as file:
-            json.dump(cache, file)
-    except OSError as error_message:
-        logger.warning(f"Could not save BMS detection cache: {error_message}")
 
 
 def get_connection_error_message(battery_online: bool, suffix: str = None) -> None:
@@ -918,35 +824,6 @@ def capture_decoded_data(port: Any, duration: float, success: bool, battery_obj:
         logger.exception("capture_decoded_data exception")
 
 
-def wrap_modbus_capture(instrument: object, port: Any) -> object:
-    """
-    Wrap a minimalmodbus.Instrument's read_* methods so each call (register/address requested and the
-    value returned) is appended to the raw capture log, if BMS_CAPTURE_RAW_DATA is enabled. Modbus
-    abstracts away the wire bytes, so the request/response at the register level is the earliest point
-    "raw-ish" data is available without patching the vendored ext/minimalmodbus.py library.
-    No-op (returns the instrument unchanged) when disabled.
-
-    :param instrument: A minimalmodbus.Instrument instance
-    :param port: Port, address or other connection identifier of the BMS
-    :return: The same instrument, with read_* methods wrapped if capturing is enabled
-    """
-    if not CAPTURE_RAW_DATA:
-        return instrument
-
-    def make_wrapper(name: str, func: Callable) -> Callable:
-        def wrapper(*args, **kwargs):
-            result = func(*args, **kwargs)
-            capture_raw_data(port, "rx", {"call": name, "args": args, "result": result})
-            return result
-
-        return wrapper
-
-    for method_name in ("read_register", "read_registers", "read_long", "read_string", "read_bit", "read_float"):
-        if hasattr(instrument, method_name):
-            setattr(instrument, method_name, make_wrapper(method_name, getattr(instrument, method_name)))
-    return instrument
-
-
 def open_serial_port(port: str, baud: int, *, polling: bool = False) -> Union[serial.Serial, None]:
     """
     Open a serial port.
@@ -1029,144 +906,6 @@ def read_serialport_data(
     except Exception:
         logger.exception("read_serialport_data exception")
         return None
-
-
-def read_serialport_data_deprecated(
-    ser: serial.Serial,
-    command: bytearray,
-    length_pos: int,
-    length_check: int,
-    length_fixed: Union[int, None] = None,
-    length_size: str = "B",
-    battery_online: bool = True,
-) -> bytearray:
-    """
-    Read data from a serial port. Deprecated, use read_serialport_data() instead.
-
-    :param ser: Serial port
-    :param command: Command to send
-    :param length_pos: Position of the length byte
-    :param length_check: Length of the checksum
-    :param length_fixed: Fixed length of the data, if not set it will be read from the data
-    :param length_size: Size of the length byte, can be "B", "H", "I" or "L"
-    :param battery_online: Boolean indicating if the battery is online
-    :return: Data read from the serial port
-    """
-    try:
-        ser.flushOutput()
-        ser.flushInput()
-        ser.write(command)
-        capture_raw_data(ser.port, "tx", command)
-
-        if length_size.upper() == "B":
-            length_byte_size = 1
-        elif length_size.upper() == "H":
-            length_byte_size = 2
-        elif length_size.upper() == "I" or length_size.upper() == "L":
-            length_byte_size = 4
-
-        count = 0
-        toread = ser.inWaiting()
-
-        while toread < (length_pos + length_byte_size):
-            sleep(0.005)
-            toread = ser.inWaiting()
-            count += 1
-            if count > 50:
-                get_connection_error_message(battery_online)
-                return False
-
-        # logger.info('serial data toread ' + str(toread))
-        res = ser.read(toread)
-        if length_fixed is not None:
-            length = length_fixed
-        else:
-            if len(res) < (length_pos + length_byte_size):
-                get_connection_error_message(battery_online, "[len:" + str(len(res)) + "]")
-                return False
-            length = unpack_from(">" + length_size, res, length_pos)[0]
-
-        # logger.info('serial data length ' + str(length))
-
-        count = 0
-        data = bytearray(res)
-        while len(data) <= length + length_check:
-            res = ser.read(length + length_check)
-            data.extend(res)
-            # logger.info('serial data length ' + str(len(data)))
-            sleep(0.005)
-            count += 1
-            if count > 150:
-                get_connection_error_message(battery_online, "[len:" + str(len(data)) + "/" + str(length + length_check) + "]")
-                return False
-
-        capture_raw_data(ser.port, "rx", data)
-        return data
-
-    except serial.SerialException as e:
-        logger.error(e)
-        return False
-
-    except Exception:
-        (
-            exception_type,
-            exception_object,
-            exception_traceback,
-        ) = sys.exc_info()
-        file = exception_traceback.tb_frame.f_code.co_filename
-        line = exception_traceback.tb_lineno
-        logger.error(f"Exception occurred: {repr(exception_object)} of type {exception_type} in {file} line #{line}")
-        return False
-
-
-def read_serial_data(
-    command: any,
-    port: str,
-    baud: int,
-    length_pos: int,
-    length_check: int,
-    length_fixed: Union[int, None] = None,
-    length_size: str = "B",
-    battery_online: bool = True,
-) -> bytearray:
-    """
-    Read data from a serial port
-
-    :param command: Command to send
-    :param port: Serial port
-    :param baud: Baud rate
-    :param length_pos: Position of the length byte
-    :param length_check: Length of the checksum
-    :param length_fixed: Fixed length of the data, if not set it will be read from the data
-    :param length_size: Size of the length byte, can be "B", "H", "I" or "L"
-    :param battery_online: Boolean indicating if the battery is online
-    :return: Data read from the serial port
-    """
-    ser = None  # Initialize ser to None
-    try:
-        with serial.Serial(port, baudrate=baud, timeout=0.1) as ser:
-            return read_serialport_data_deprecated(ser, command, length_pos, length_check, length_fixed, length_size, battery_online)
-
-    except serial.SerialException as e:
-        logger.error(e)
-        if ser is not None:
-            # close the serial port if it was opened
-            ser.close()
-            logger.error("Serial port closed")
-        else:
-            logger.error("Serial port could not be opened")
-
-        return False
-
-    except Exception:
-        (
-            exception_type,
-            exception_object,
-            exception_traceback,
-        ) = sys.exc_info()
-        file = exception_traceback.tb_frame.f_code.co_filename
-        line = exception_traceback.tb_lineno
-        logger.error(f"Exception occurred: {repr(exception_object)} of type {exception_type} in {file} line #{line}")
 
 
 def safe_number_format(value: float, fmt: str = "{:.2f}", default=None) -> str:

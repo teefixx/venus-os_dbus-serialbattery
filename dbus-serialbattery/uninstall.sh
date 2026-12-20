@@ -4,7 +4,7 @@
 #set -x
 
 # disable driver
-bash /data/apps/dbus-serialbattery/disable.sh
+bash /data/apps/dbus-serialbattery/disable.sh || exit 1
 
 
 
@@ -17,8 +17,6 @@ if [[ $response =~ ^([yY][eE][sS]|[yY])$ ]]; then
 
     # remove logs
     rm -rf /var/log/dbus-serialbattery.*
-    rm -rf /var/log/dbus-blebattery.*
-    rm -rf /var/log/dbus-canbattery.*
 
     echo "The folder \"/data/apps/dbus-serialbattery\" and the logs were removed."
     echo

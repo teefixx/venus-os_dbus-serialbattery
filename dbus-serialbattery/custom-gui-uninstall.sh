@@ -1,33 +1,7 @@
 #!/bin/bash
-
-# remove comment for easier troubleshooting
-#set -x
-
-# import functions
-source /data/apps/dbus-serialbattery/functions.sh
-
-
-# check if /service/gui exists
-if [ -d "/service/gui" ]; then
-    # nanopi, raspberrypi
-    servicePath="/service/gui"
-else
-    # cerbo gx
-    servicePath="/service/start-gui"
+# Only remove our own unmodified plugin on an explicit disable.
+set -e
+plugin=/data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json
+if [[ -f "$plugin" && ! -L "$plugin" ]] && cmp -s /data/apps/dbus-serialbattery/qml/plugin/v3.80_21.json "$plugin"; then
+    rm -f "$plugin"
 fi
-
-
-echo "Restarting GUI..."
-
-# stop gui
-svc -d $servicePath
-
-# sleep 1 sec
-sleep 1
-
-# unmount overlay filesystem
-echo "Unmounting overlay filesystems..."
-removeOverlay dbus-serialbattery_gui
-
-# start gui
-svc -u $servicePath

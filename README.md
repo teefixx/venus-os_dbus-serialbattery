@@ -1,8 +1,8 @@
-# dbus-serialbattery
+# TFX SerialBattery for Venus OS
 
-This driver is for Venus OS devices (any GX device sold by Victron or a Raspberry Pi running the Venus OS image).
+This branch supports serial Daly BMS devices at 9600 baud. Use [the TFX installer](INSTALL_TFX.md) and select option 7. The first update from a multi-driver package requires a freshly downloaded installer. The old local installer expects files that have been retired.
 
-The driver will communicate with a Battery Management System (BMS) that support serial (RS232, RS485 or TTL UART) and Bluetooth communication (see [BMS feature comparison](https://mr-manuel.github.io/venus-os_dbus-serialbattery_docs/general/features#bms-feature-comparison) for details). The data is then published to the Venus OS system (dbus). The main purpose is to act as a Battery Monitor in your GX and supply State of Charge (SoC) and other values to the inverter/charger.
+See [TFX changes](TFX_CHANGES.md) and [test results](TEST_RESULTS.md). The following history and upstream documentation describe the original project. Multi-protocol functionality is available on the upstream reference branch.
 
 ## History
 
