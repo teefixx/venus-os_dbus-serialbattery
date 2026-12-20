@@ -77,6 +77,86 @@ echo
 
 
 
+# Register only the Venus serial template. The bundled overlay helper handles
+# early boot via rcS.local. Do not run the multi-protocol or GUI setup scripts.
+tfx_first_install() (
+    set -e
+    local source=$1 app=$2 work=$3
+    local templates=/opt/victronenergy/service-templates
+    local template="$templates/dbus-serialbattery"
+    local conf=/data/conf/serial-starter.d/dbus-serialbattery.conf
+    local overlay=/data/apps/overlay-fs
+    local item
+    for item in "$app" "$template" "$conf" /service/dbus-serialbattery.* /data/apps/dbus-serialbattery_config.ini.backup; do
+        if [[ -e "$item" || -L "$item" ]]; then
+            echo "Existing SerialBattery files or services found: $item. Check before installing." >&2
+            exit 1
+        fi
+    done
+    if [[ ! -d "$templates" || ! -s /opt/victronenergy/serial-starter/run-service.sh ]]; then
+        echo "Venus OS serial-starter is required." >&2
+        exit 1
+    fi
+    for item in functions.sh service/run service/log/run start-serialbattery.sh bms/daly.py battery.py dbushelper.py utils.py config.default.ini; do
+        test -s "$source/$item" || { echo "Incomplete package: $item" >&2; exit 1; }
+    done
+    source "$source/functions.sh"
+    if (( $(versionStringToNumber "$(head -n 1 /opt/victronenergy/version)") < $(versionStringToNumber v2.90) )); then
+        echo "Venus OS v2.90 or later required." >&2
+        exit 1
+    fi
+    # Save pre-existing boot/overlay settings before invoking the shared helper.
+    local saved
+    saved=$(mktemp -d /data/tfx-setup-XXXXXX)
+    echo "First installation settings backup: $saved"
+    for item in /data/rcS.local "$overlay/overlay-fs.conf"; do
+        if [[ -f "$item" ]]; then cp -p "$item" "$saved/"; fi
+    done
+    umask 022
+    if [[ ! -e "$overlay" && ! -L "$overlay" ]]; then
+        # Stage the packaged dependency locally, without rsync or a second download.
+        local helper="$work/overlay-fs"
+        cp -a "$source/ext/venus-os_overlay-fs/overlay-fs" "$helper"
+        cp "$helper/overlay-fs.conf.sample" "$helper/overlay-fs.conf"
+        chmod 755 "$helper" "$helper"/*.sh
+        mv "$helper" "$overlay"
+    fi
+    test -f "$overlay/overlay-fs.conf"
+    checkOverlay dbus-serialbattery "$templates"
+    # The helper can return success even when the mount failed.
+    if ! awk -v path="$templates/" '$3 == "overlay" && index(path, $2 "/") == 1 {ok=1} END {exit !ok}' /proc/mounts; then
+        echo "Service template overlay unavailable. Check $overlay and $saved before retrying." >&2
+        exit 1
+    fi
+    # An existing overlay can reveal a previous installation.
+    [[ ! -e "$template" && ! -L "$template" ]] || exit 1
+    mkdir -p "$(dirname "$conf")"
+    chmod 755 "$source" "$source"/*.sh "$source"/*.py "$source/service" "$source/service/log" "$source/service/run" "$source/service/log/run"
+    printf '%s\n' 'service   sbattery    dbus-serialbattery' \
+        'alias     default     gps:vedirect:sbattery' \
+        'alias     rs485       cgwacs:fzsonick:imt:modbus:sbattery' > "$work/serial.conf"
+    # Publish the discovery entry last. Never remove pre-existing paths.
+    local placed=0 created=0
+    cleanup_first() {
+        if [[ $created == 1 ]]; then rm -f "$template/run" "$template/log/run"; rmdir "$template/log" "$template" 2>/dev/null || true; fi
+        if [[ $placed == 1 ]]; then mv "$app" "$source"; fi
+    }
+    trap cleanup_first EXIT
+    mv "$source" "$app"
+    placed=1
+    mkdir "$template"
+    created=1
+    mkdir "$template/log"
+    cp -p "$app/service/run" "$template/run"
+    cp -p "$app/service/log/run" "$template/log/run"
+    test -x "$template/run" && test -x "$template/log/run" || exit 1
+    ln "$work/serial.conf" "$conf"
+    trap - EXIT
+    echo "TFX installed for serial discovery. No live battery check yet."
+    echo "Review battery limits in config.ini before use. Connect the Daly adapter after setup."
+    echo "If serial-starter has not loaded the entry, use the next scheduled Venus OS restart."
+)
+
 # Keep TFX out of the upstream download and destructive replacement paths.
 install_tfx() (
     set -e
@@ -84,8 +164,14 @@ install_tfx() (
     local app=/data/apps/dbus-serialbattery
     local work source backup
     local url=https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom
-    if [[ -L "$app" || ! -f "$app/config.ini" || -d /data/etc/dbus-serialbattery ]]; then
-        echo "TFX requires an existing /data/apps driver with config.ini. No first installation." >&2
+    local first=0
+    if [[ -L "$app" || -e /data/etc/dbus-serialbattery || -e /opt/victronenergy/dbus-serialbattery ]]; then
+        echo "Check legacy or linked installations first." >&2
+        exit 1
+    elif [[ ! -e "$app" ]]; then
+        first=1
+    elif [[ ! -f "$app/config.ini" ]]; then
+        echo "Incomplete installation. Restore config.ini before updating." >&2
         exit 1
     fi
     if [[ ! "$freeSpace" =~ ^[0-9]+$ ]] || (( freeSpace < 160 )); then
@@ -101,12 +187,19 @@ install_tfx() (
     source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
     bash -n "$source/install.sh"
     grep -q "^install_tfx()" "$source/install.sh"
-    # Validate against a private copy. Never run enable.sh or GUI/overlay installers.
-    cp "$app/config.ini" "$source/config.ini"
+    if (( first )); then
+        printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = False' > "$source/config.ini"
+    else
+        cp "$app/config.ini" "$source/config.ini"
+    fi
     (cd "$source" && python3 -B -c 'import runpy
 m = runpy.run_path("dbus-serialbattery.py")
 if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
     raise SystemExit("Invalid serial Daly configuration")')
+    if (( first )); then
+        tfx_first_install "$source" "$app" "$work"
+        exit 0
+    fi
     backup=$(mktemp -d "/data/tfx-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")
     cp -a "$app" "$backup/"
     diff -qr "$app" "$backup/dbus-serialbattery"
@@ -138,8 +231,8 @@ for root in (app, source, backup):
 
 bus = dbus.SystemBus()
 services = sorted(Path("/service").glob("dbus-serialbattery.ttyUSB[0-9]*"))
-if len(services) != 2:
-    raise SystemExit("Expected two existing serial Daly services")
+if not services:
+    raise SystemExit("No active USB Daly services. Check serial discovery before updating.")
 
 
 def snapshot(service):
@@ -150,18 +243,22 @@ def snapshot(service):
 
 
 def healthy(values, instance):
+    count = cell_counts[instance]
     return (values.get("/DeviceInstance") == instance and values.get("/Connected") == 1
             and values.get("/Alarms/BmsCable") == 0 and "Daly" in str(values.get("/ProductName"))
             and isinstance(values.get("/Soc"), (int, float)) and 0 <= values["/Soc"] <= 100
             and float(values["/Dc/0/Voltage"]) > 0
-            and all(float(values["/Voltages/Cell%d" % i]) > 0 for i in range(1, 17)))
+            and values.get("/System/NrOfCellsPerBattery") == count
+            and all(float(values["/Voltages/Cell%d" % i]) > 0 for i in range(1, count + 1)))
 
 
 instances = {}
+cell_counts = {}
 for service in services:
     _, values = snapshot(service)
     instance = int(values["/DeviceInstance"])
-    if not healthy(values, instance) or instance in instances.values():
+    cell_counts[instance] = int(values["/System/NrOfCellsPerBattery"])
+    if cell_counts[instance] < 1 or not healthy(values, instance) or instance in instances.values():
         raise SystemExit("Check Daly service before updating: " + service.name)
     instances[service] = instance
 
@@ -238,7 +335,7 @@ except BaseException:
         restart(service, False)
     raise
 TFX_UPDATE
-    echo "Installed teefixx/tfx-custom. Both Daly services online."
+    echo "Installed teefixx/tfx-custom. All detected Daly services online."
 )
 
 # check command line arguments
@@ -287,7 +384,7 @@ if [ -z "$1" ]; then
         "specific branch (specific feature testing)"
         "specific version"
         "local tar file"
-        "TFX - teefixx/tfx-custom (in-place Daly update)"
+        "TFX - teefixx/tfx-custom (automatic install or update)"
         "quit"
     )
 
@@ -312,8 +409,13 @@ if [ -z "$1" ]; then
             "local tar file")
                 break
                 ;;
-            "TFX - teefixx/tfx-custom (in-place Daly update)")
-                read -r -p "Back up and update TFX, restarting both Daly services one at a time? [y/N] " answer || exit 1
+            "TFX - teefixx/tfx-custom (automatic install or update)")
+                if [[ -e /data/apps/dbus-serialbattery ]]; then
+                    echo "Update existing driver with backup and sequential Daly restarts."
+                else
+                    echo "First install with serial discovery and service overlay. Check battery limits before connecting."
+                fi
+                read -r -p "Continue with TFX? [y/N] " answer || exit 1
                 [[ "$answer" == [Yy] ]] || exit 0
                 version=tfx
                 break
