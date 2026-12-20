@@ -77,8 +77,36 @@ echo
 
 
 
-# Register only the Venus serial template. The bundled overlay helper handles
-# early boot via rcS.local. Do not run the multi-protocol or GUI setup scripts.
+# First install only. Register the packaged GUI v2 plugin without touching
+# GUI v1, system QML, the web build or running GUI services.
+tfx_stage_gui_v2() {
+    python3 -B - "$1" "$2" <<'TFX_GUI'
+import base64
+import json
+from pathlib import Path
+import sys
+
+source, staged = map(Path, sys.argv[1:])
+raw = source.read_bytes()
+plugin = json.loads(raw)
+if plugin.get("name") != "dbus-serialbattery":
+    raise SystemExit("Unexpected GUI v2 plugin name")
+resource = base64.b64decode(plugin["resource"], validate=True)
+if not resource.startswith(b"qres"):
+    raise SystemExit("Invalid GUI v2 Qt resource")
+urls = {entry.get("url") for entry in plugin["integrations"]
+        if entry.get("type") == 2 and str(entry.get("productId")).lower() == "0xba77"}
+for suffix in ("", "CellVoltages", "Settings", "TimeToSoc"):
+    page = "PageBatteryDbusSerialbattery" + suffix + ".qml"
+    if "qrc:/dbus-serialbattery/" + page not in urls or page.encode("utf-16-be") not in resource:
+        raise SystemExit("Missing GUI v2 page: " + page)
+staged.write_bytes(raw)
+staged.chmod(0o644)
+TFX_GUI
+}
+
+# The bundled overlay helper handles the serial template at early boot.
+
 tfx_first_install() (
     set -e
     local source=$1 app=$2 work=$3
@@ -101,9 +129,34 @@ tfx_first_install() (
         test -s "$source/$item" || { echo "Incomplete package: $item" >&2; exit 1; }
     done
     source "$source/functions.sh"
-    if (( $(versionStringToNumber "$(head -n 1 /opt/victronenergy/version)") < $(versionStringToNumber v2.90) )); then
+    local venus_version
+    venus_version=$(versionStringToNumber "$(head -n 1 /opt/victronenergy/version)")
+    if (( venus_version < $(versionStringToNumber v2.90) )); then
         echo "Venus OS v2.90 or later required." >&2
         exit 1
+    fi
+    local enabled=/data/apps/enabled
+    local gui_dir="$enabled/dbus-serialbattery/gui-v2"
+    local plugin="$gui_dir/dbus-serialbattery.json"
+    local gui_mode=unsupported
+    if (( venus_version >= $(versionStringToNumber "v3.80~21") )); then
+        tfx_stage_gui_v2 "$source/qml/plugin/v3.80_21.json" "$work/plugin.json"
+        for item in "$enabled" "$enabled/dbus-serialbattery" "$gui_dir" "$plugin"; do
+            if [[ -L "$item" ]]; then
+                echo "Check existing GUI v2 symbolic link: $item" >&2
+                exit 1
+            fi
+        done
+        gui_mode=install
+        if [[ -e "$plugin" ]]; then
+            if [[ ! -f "$plugin" ]] || ! cmp -s "$work/plugin.json" "$plugin"; then
+                echo "Existing GUI v2 plugin differs. Preserving $plugin and stopping setup." >&2
+                exit 1
+            fi
+            gui_mode=reuse
+        fi
+    else
+        echo "GUI v2 plugin requires Venus OS v3.80~21 or later. Installing serial support only." >&2
     fi
     # Save pre-existing boot/overlay settings before invoking the shared helper.
     local saved
@@ -137,7 +190,13 @@ tfx_first_install() (
         'alias     rs485       cgwacs:fzsonick:imt:modbus:sbattery' > "$work/serial.conf"
     # Publish the discovery entry last. Never remove pre-existing paths.
     local placed=0 created=0
+    local -a made_dirs=()
     cleanup_first() {
+        local dir
+        if [[ "$gui_mode" == install && "$plugin" -ef "$work/plugin.json" ]]; then
+            rm -f "$plugin"
+        fi
+        for dir in "${made_dirs[@]}"; do rmdir "$dir" 2>/dev/null || true; done
         if [[ $created == 1 ]]; then rm -f "$template/run" "$template/log/run"; rmdir "$template/log" "$template" 2>/dev/null || true; fi
         if [[ $placed == 1 ]]; then mv "$app" "$source"; fi
     }
@@ -150,8 +209,24 @@ tfx_first_install() (
     cp -p "$app/service/run" "$template/run"
     cp -p "$app/service/log/run" "$template/log/run"
     test -x "$template/run" && test -x "$template/log/run" || exit 1
+    if [[ "$gui_mode" == install ]]; then
+        for item in "$enabled" "$enabled/dbus-serialbattery" "$gui_dir"; do
+            if [[ ! -d "$item" ]]; then
+                mkdir "$item"
+                made_dirs=("$item" "${made_dirs[@]}")
+            fi
+        done
+        # Publish complete JSON atomically on /data, without replacing a local plugin.
+        python3 -B -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$work/plugin.json" "$plugin"
+    fi
+    if [[ "$gui_mode" != unsupported ]]; then
+        cmp "$app/qml/plugin/v3.80_21.json" "$plugin"
+    fi
     ln "$work/serial.conf" "$conf"
     trap - EXIT
+    if [[ "$gui_mode" != unsupported ]]; then
+        echo "GUI v2 plugin registered for General, Cell Voltages, Settings and Time to SoC."
+    fi
     echo "TFX installed for serial discovery. No live battery check yet."
     echo "Review battery limits in config.ini before use. Connect the Daly adapter after setup."
     echo "If serial-starter has not loaded the entry, use the next scheduled Venus OS restart."
@@ -188,7 +263,7 @@ install_tfx() (
     bash -n "$source/install.sh"
     grep -q "^install_tfx()" "$source/install.sh"
     if (( first )); then
-        printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = False' > "$source/config.ini"
+        printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$source/config.ini"
     else
         cp "$app/config.ini" "$source/config.ini"
     fi
@@ -413,7 +488,7 @@ if [ -z "$1" ]; then
                 if [[ -e /data/apps/dbus-serialbattery ]]; then
                     echo "Update existing driver with backup and sequential Daly restarts."
                 else
-                    echo "First install with serial discovery and service overlay. Check battery limits before connecting."
+                    echo "First install with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check battery limits before connecting."
                 fi
                 read -r -p "Continue with TFX? [y/N] " answer || exit 1
                 [[ "$answer" == [Yy] ]] || exit 0
