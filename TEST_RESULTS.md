@@ -20,3 +20,9 @@ tests/test_tfx_runtime.py exercises Daly-only detection, 36 standard D-Bus paths
 For 60 simulated successful one-second cycles on a dedicated port the test measured one open, 12 balance requests and 60 cell and alarm reads each. The prior loop opened once and requested balance once per cycle. This excludes detection and uses simulated serial methods. No CPU, RAM or long-term hardware reliability measurements were made.
 
 Before deployment verify actual serial timing, port recovery, D-Bus values and alarm transitions on isolated hardware. No production installation or GUI changes.
+
+## In-place installer fdbabcd6c80cd522475985f0721dcddb62ab269b
+
+Bash syntax and 14 isolated scenarios passed. The scenarios covered menu 7 success, cancellation, quit, missing config, failed download, damaged archive, rejected configuration, failed backup comparison, invalid cells, wrong instance after each of the two restarts separately, missing successful polls, --tfx and a full archive assembled from the fork with the new installer.
+
+The test harness redirected filesystem paths to temporary directories, simulated curl, svc and D-Bus, and shortened wait times. The full archive case ran the driver's configuration validation with platform stubs. Checks included backup contents, protected files, restart order, failed activation rollback and temporary directory cleanup. No live activation was performed with this installer.
