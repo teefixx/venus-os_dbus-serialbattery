@@ -10,3 +10,13 @@ Run `python -m pytest` from the repository root with pytest and pyserial install
 - Keep calculated SoC separate from the hardware command.
 
 D-Bus, GLib scheduling and the serial interface were simulated. Hardware acceptance, concurrent clients and live GUI operation have not been tested. This is a development build.
+
+## Serial Daly runtime verification
+
+Revision 29a9acdba5de39608a5772d1673c34ff11d945a7 passed all 138 tests on Python 3.14 with pyserial. Black 25.1.0 and Flake8 7.5.0 passed for the six changed Python files.
+
+tests/test_tfx_runtime.py exercises Daly-only detection, 36 standard D-Bus paths including three write callbacks, missing extrema, intermittent and sustained failures, recovery, fragmented and corrupt replies, invalid SoC retry, duplicate cell frames, serial reopen, absent hardware, incomplete identification and timer overruns.
+
+For 60 simulated successful one-second cycles on a dedicated port the test measured one open, 12 balance requests and 60 cell and alarm reads each. The prior loop opened once and requested balance once per cycle. This excludes detection and uses simulated serial methods. No CPU, RAM or long-term hardware reliability measurements were made.
+
+Before deployment verify actual serial timing, port recovery, D-Bus values and alarm transitions on isolated hardware. No production installation or GUI changes.
