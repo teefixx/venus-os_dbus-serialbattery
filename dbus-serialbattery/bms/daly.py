@@ -208,6 +208,9 @@ class Daly(Battery):
 
             if cell_count > 0:
                 self.cell_count = cell_count
+                # D-Bus registers cell paths before the first voltage poll.
+                if len(self.cells) != self.cell_count:
+                    self.cells = [Cell(False) for _ in range(self.cell_count)]
 
                 self.hardware_version = "DalyBMS " + str(self.cell_count) + "S" + (" (" + self.production + ")" if self.production else "")
 
