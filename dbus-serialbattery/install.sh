@@ -100,6 +100,18 @@ TFX_GUI
 
 readonly TFX_APP=/data/apps/dbus-serialbattery-tfx TFX_PROFILE=daly-rs485
 
+# Updates always retain the active configuration. Never guess from dated backups.
+tfx_config_source() {
+    local old=/data/apps/dbus-serialbattery
+    if [[ -e "$TFX_APP" || -L "$TFX_APP" ]]; then
+        echo "$TFX_APP/config.ini"
+    elif [[ -n "${1:-}" ]]; then
+        printf '%s\n' "$1"
+    elif [[ -e "$old/config.ini" || -L "$old/config.ini" || -L "$old" ]]; then
+        echo "$old/config.ini"
+    fi
+}
+
 # Reserve a private, dated sibling without reusing a previous backup.
 tfx_backup_dir() {
     local base path n=1
@@ -201,7 +213,7 @@ tfx_service_state() {
 
 tfx_first_install() (
     set -e
-    local source=$1 app=$2 work=$3
+    local source=$1 app=$2 work=$3 cfg=$4
     local templates=/opt/victronenergy/service-templates
     local template="$templates/dbus-serialbattery"
     local conf=/data/conf/serial-starter.d/dbus-serialbattery.conf
@@ -262,6 +274,11 @@ tfx_first_install() (
     local saved
     saved=$(tfx_backup_dir)
     echo "First installation settings backup: $saved"
+    if [[ -n "$cfg" ]]; then
+        mkdir "$saved/imported"
+        cp -p "$source/config.ini" "$saved/imported/config.ini"
+        cmp -s "$cfg" "$saved/imported/config.ini" || exit 1
+    fi
     for item in /data/rcS.local "$overlay/overlay-fs.conf"; do
         if [[ -f "$item" ]]; then cp -p "$item" "$saved/"; fi
     done
@@ -343,6 +360,10 @@ tfx_first_install() (
         if [[ $placed == 1 ]]; then mv "$app" "$source"; fi
     }
     trap cleanup_first EXIT
+    if [[ -n "$cfg" ]] && ! cmp -s "$cfg" "$source/config.ini"; then
+        echo "Configuration changed during setup. Retry installation." >&2
+        exit 1
+    fi
     mv "$source" "$app"
     placed=1
     if (( orphan )); then
@@ -451,13 +472,33 @@ install_tfx() (
     done
     grep -q "^install_tfx()" "$source/install.sh"
     grep -q -- '--discover' "$source/restart.sh" || { echo "TFX package lacks startup support." >&2; exit 1; }
-    if (( first )) && [[ -n "${2:-}" ]]; then
-        cp "$2" "$source/config.ini"
+    local cfg
+    cfg=$(tfx_config_source "${2:-}")
+    if [[ -L "$source/config.ini" || -e "$source/config.ini" ]]; then
+        echo "Unexpected config.ini in TFX package." >&2
+        exit 1
+    fi
+    if [[ -n "$cfg" ]]; then
+        if [[ ! -f "$cfg" || ! -s "$cfg" || -L "$cfg" || -L "$(dirname "$cfg")" ]]; then
+            echo "Missing, empty or unsafe configuration: $cfg" >&2
+            exit 1
+        fi
+        echo "Using existing configuration: $cfg"
+        cp -- "$cfg" "$source/config.ini"
+        cmp -s "$cfg" "$source/config.ini" || exit 1
     elif (( first )); then
+        echo "No existing configuration found. Using Daly defaults."
         printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' '; Fallback in Ah per battery if Daly 0x50 fails. Blank disables it.' 'BATTERY_CAPACITY = 280' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$source/config.ini"
     else
-        cp "$app/config.ini" "$source/config.ini"
+        exit 1
     fi
+    chmod 600 "$source/config.ini"
+    (cd "$source" && python3 -B -c 'import configparser
+parser = configparser.ConfigParser()
+with open("config.ini") as stream:
+    parser.read_file(stream)
+if not parser.defaults() or parser.sections():
+    raise SystemExit("Expected Daly settings in [DEFAULT] in config.ini")')
     (cd "$source" && python3 -B -c 'import runpy
 m = runpy.run_path("dbus-serialbattery.py")
 if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
@@ -467,7 +508,7 @@ if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
             echo "Automatic installation needs serial discovery enabled in config.ini." >&2
             exit 1
         fi
-        tfx_first_install "$source" "$app" "$work"
+        tfx_first_install "$source" "$app" "$work" "$cfg"
         exit 0
     fi
     # Never restart a service owned by another installation.
@@ -692,7 +733,13 @@ if [ -z "$1" ]; then
                     echo "Back up, update and restart Daly services one at a time."
                 else
                     echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
-                    echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately. Defaults: current sign +1, fallback 280 Ah."
+                    echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately."
+                fi
+                config_path=$(tfx_config_source)
+                if [[ -n "$config_path" ]]; then
+                    echo "Using existing configuration: $config_path"
+                else
+                    echo "New Daly defaults: current sign +1, fallback 280 Ah."
                 fi
                 echo "Daly readings with smoothed current, power, consumed Ah and cell spread. No calculated DVCC limits."
                 read -r -p "Continue with TFX? [y/N] " answer || exit 1

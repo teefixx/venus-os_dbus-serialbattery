@@ -154,7 +154,10 @@ class Interface:
 @pytest.mark.parametrize("version", ["v3.80~21", "v3.80", "v3.90~19"])
 def test_first_install(tmp_path, install, version):
     run, _, _ = install
+    loose = tmp_path / "data/apps/config.ini"
+    write(loose, "ignored")
     run(version, cli=version == "v3.80")
+    assert loose.read_text() == "ignored"
     assert not (tmp_path / PREVIOUS).exists()
     (saved,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??")
     assert (saved / "overlay-fs.conf").read_text() == "# mock"
@@ -305,7 +308,7 @@ def test_independent_install_and_update(tmp_path, install, local):
     shim("date", "echo 2026-12-21")
     old = tmp_path / PREVIOUS
     app = tmp_path / APP
-    write(old / "config.ini", "previous settings")
+    write(old / "config.ini", "[DEFAULT]\nBMS_TYPE = Daly\nBATTERY_CAPACITY = 246\n")
     write(old / "install.sh", "install_tfx() (\nexit 1\n)\n")
     write(old / "bms/private.py", "# local")
     write(old / "utils.py", "# previous")
@@ -323,7 +326,8 @@ def test_independent_install_and_update(tmp_path, install, local):
     run(local=local)
     assert snapshot() == before
     assert not (app / "bms/private.py").exists()
-    assert "BMS_TYPE = Daly" in (app / "config.ini").read_text()
+    expected = tmp_path / "usb.ini" if local else old / "config.ini"
+    assert (app / "config.ini").read_bytes() == expected.read_bytes()
     assert not (tmp_path / "restarted").exists()
     add_service(tmp_path)
     write(app / "utils.py", "# new installation")
@@ -339,7 +343,7 @@ def test_independent_install_and_update(tmp_path, install, local):
 def test_conflicting_registration_never_modified(tmp_path, install, kind):
     run, _, _ = install
     app, old = tmp_path / APP, tmp_path / PREVIOUS
-    write(old / "config.ini", "original")
+    write(old / "config.ini", "[DEFAULT]\nBMS_TYPE = Daly\n")
     if kind == "link":
         app.symlink_to(old, target_is_directory=True)
         path = old / "config.ini"
@@ -354,7 +358,7 @@ def test_conflicting_registration_never_modified(tmp_path, install, kind):
     before = path.read_bytes(), path.stat().st_ino
     run(fail=True)
     assert before == (path.read_bytes(), path.stat().st_ino)
-    assert (old / "config.ini").read_text() == "original"
+    assert (old / "config.ini").read_text() == "[DEFAULT]\nBMS_TYPE = Daly\n"
     assert not (tmp_path / "restarted").exists()
     if kind == "link":
         assert app.is_symlink()
@@ -399,9 +403,9 @@ def test_orphan_template_after_uninstall(tmp_path, install, visible, late_failur
     if late_failure:
         shim("ln", "exit 1")
     user_config = tmp_path / "data/apps/config.ini"
-    write(user_config, "private copy")
+    write(user_config, "[DEFAULT]\nBATTERY_CAPACITY = 245\n")
     result = run(fail=late_failure)
-    assert user_config.read_text() == "private copy"
+    assert user_config.read_text() == "[DEFAULT]\nBATTERY_CAPACITY = 245\n"
     assert not (tmp_path / "restarted").exists()
     (saved,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??")
     assert (saved / "service-template/run").read_text() == original
@@ -420,7 +424,7 @@ def test_preserve_unowned_template(tmp_path, install, conflict):
     template = tmp_path / "opt/victronenergy/service-templates/dbus-serialbattery"
     old_template(template, package)
     if conflict == "old_app":
-        write(tmp_path / PREVIOUS / "config.ini", "previous")
+        write(tmp_path / PREVIOUS / "config.ini", "[DEFAULT]\nBMS_TYPE = Daly\n")
     elif conflict == "script":
         write(template / "run", "# different")
     elif conflict == "log":
@@ -584,3 +588,48 @@ esac
     assert (tmp_path / "discovered").exists() == (fault == "none")
     assert (first / "run").read_text() == (original if fault == "late" else current)
     assert (second / "run").read_text() == current
+
+
+def test_previous_config_and_active_update(tmp_path, install):
+    run, _, _ = install
+    saved = tmp_path / PREVIOUS / "config.ini"
+    saved.parent.mkdir()
+    loose = tmp_path / "data/apps/config.ini"
+    write(loose, "ignored")
+    saved.write_bytes(b"[DEFAULT]\r\n; personal\r\nINVERT_CURRENT_MEASUREMENT = -1\r\nBATTERY_CAPACITY = 310\r\n")
+    original = saved.read_bytes()
+    result = run()
+    assert str(saved) in result.stdout
+    active = tmp_path / APP / "config.ini"
+    assert active.read_bytes() == saved.read_bytes() == original
+    (backup,) = saved.parent.parent.glob("dbus-serialbattery-tfx.*/imported/config.ini")
+    assert backup.read_bytes() == original
+    assert (tmp_path / PLUGIN).exists()
+    add_service(tmp_path)
+    write(active, "[DEFAULT]\nBATTERY_CAPACITY = 315\n")
+    before = active.read_bytes(), active.stat().st_ino
+    result = run()
+    assert str(active) in result.stdout
+    assert before == (active.read_bytes(), active.stat().st_ino)
+    assert saved.read_bytes() == original
+    (updated,) = saved.parent.parent.glob("dbus-serialbattery-tfx.*/config.ini")
+    assert updated.read_bytes() == active.read_bytes()
+
+
+@pytest.mark.parametrize("bad", ["empty", "link", "malformed", "disabled", "directory"])
+def test_failed_config_import_never_uses_defaults(tmp_path, install, bad):
+    run, _, _ = install
+    saved = tmp_path / PREVIOUS / "config.ini"
+    saved.parent.mkdir()
+    loose = tmp_path / "data/apps/config.ini"
+    write(loose, "ignored")
+    if bad == "link":
+        saved.symlink_to(loose)
+    elif bad == "directory":
+        saved.mkdir()
+    else:
+        write(saved, {"empty": "", "malformed": "invalid", "disabled": "[DEFAULT]\nSERIAL_STARTER_ENABLED = false\n"}[bad])
+    run(fail=True)
+    assert saved.exists()
+    assert loose.read_text() == "ignored"
+    assert not any((tmp_path / name).exists() for name in (APP, PLUGIN, "discovered"))
