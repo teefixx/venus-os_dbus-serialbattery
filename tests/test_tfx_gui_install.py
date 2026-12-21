@@ -11,7 +11,7 @@ import pytest
 
 DRIVER = Path(__file__).resolve().parents[1] / "dbus-serialbattery"
 RESOURCE = "qml/plugin/v3.80_21.json"
-PLUGIN = "data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json"
+PLUGIN = "data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json"
 PREVIOUS = "data/apps/dbus-serialbattery"
 APP = "data/apps/dbus-serialbattery-tfx"
 pytestmark = pytest.mark.skipif(not shutil.which("bash") or os.name != "posix", reason="Requires POSIX shell tools")
@@ -483,7 +483,7 @@ def test_gui_resource_matches_flashmq_and_has_no_balancer():
 
     plugin = json.loads((DRIVER / RESOURCE).read_text())
     name = plugin["name"]
-    assert name == "dbus_serialbattery"
+    assert name == "dbus-serialbattery"
     assert PLUGIN == f"data/apps/enabled/{name}/gui-v2/{name}.json"
     blob = base64.b64decode(plugin["resource"], validate=True)
     assert name.encode("utf-16-be") in blob
@@ -682,12 +682,24 @@ def test_gui_legacy_link(tmp_path, install, case):
             write(folder / "run", (package / "service/run").read_text())
             (tmp_path / "service").mkdir(exist_ok=True)
             (tmp_path / "service" / folder.name).symlink_to(folder)
+            write(tmp_path / "dev" / port, "")
         shim(
             "svstat",
             """
-if [[ "$1" == *ttyUSB* ]]; then echo "$1: down 100 seconds, normally up"
+if [[ "$1" == *ttyUSB* && ! -e "$1/started" ]]; then echo "$1: down 100 seconds, normally up"
 elif [[ -e "$ROOT/discovered" ]]; then echo "up (pid 2)"
 else echo "up (pid 1)"; fi
+""",
+        )
+        shim(
+            "svc",
+            """
+case "$1:$2" in
+    -t:*/serial-starter) touch "$ROOT/discovered" ;;
+    -u:*/log) touch "$2/started" ;;
+    -u:*ttyUSB[78]) test -f "$2/log/started" || exit 1; touch "$2/started" ;;
+    *) exit 1 ;;
+esac
 """,
         )
     run(fail=case != "stale")
@@ -695,6 +707,8 @@ else echo "up (pid 1)"; fi
         (record,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.*/gui-link-target")
         assert record.read_text().strip() == str(old)
     if case == "stale":
+        for port in ("ttyUSB7", "ttyUSB8"):
+            assert (tmp_path / "service" / f"dbus-serialbattery.{port}" / "started").exists()
         assert not entry.is_symlink()
         assert (tmp_path / PLUGIN).read_bytes() == (package / RESOURCE).read_bytes()
         assert (tmp_path / "discovered").exists()
@@ -800,3 +814,60 @@ def test_uninstall_waits_for_logger(tmp_path, install, stuck):
     assert (result.returncode != 0) == stuck, result.stderr
     assert (tmp_path / "stops").read_text().splitlines() == [str(service), str(service / "log")]
     assert log.exists() == app.exists() == stuck
+
+
+def previous_gui():
+    import base64
+
+    # Reconstruct the previous Qt directory record and URLs without a second binary fixture.
+    text = (DRIVER / RESOURCE).read_text()
+    encoded = json.loads(text)["resource"]
+    data = bytearray(base64.b64decode(encoded))
+    names = int.from_bytes(data[16:20], "big")
+    assert data[names : names + 6] == bytes.fromhex("001201bd55d9")
+    data[names : names + 42] = bytes.fromhex("001201bd6159") + "dbus_serialbattery".encode("utf-16-be")
+    return (
+        text.replace(encoded, base64.b64encode(data).decode())
+        .replace('"name": "dbus-serialbattery"', '"name": "dbus_serialbattery"')
+        .replace("qrc:/dbus-serialbattery/", "qrc:/dbus_serialbattery/")
+    )
+
+
+@pytest.mark.parametrize("case", ["empty_dir", "missing_dir", "conflict", "custom", "link", "rollback"])
+def test_original_gui_layout_update(tmp_path, install, case):
+    run, package, _ = install
+    run()
+    add_service(tmp_path)
+    old = tmp_path / "data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json"
+    new = tmp_path / PLUGIN
+    embedded = tmp_path / APP / RESOURCE
+    original = previous_gui()
+    new.unlink()
+    if case == "missing_dir":
+        new.parent.rmdir()
+        new.parent.parent.rmdir()
+    write(old, original if case != "custom" else "local")
+    write(embedded, original)
+    if case == "link":
+        new.symlink_to(old)
+    if case == "conflict":
+        write(new, "unrelated")
+    if case == "rollback":
+        add_service(tmp_path, "ttyUSB1")
+        write(tmp_path / "fail-once", "")
+    active = tmp_path / APP / "config.ini"
+    previous = active.stat().st_ino, active.read_bytes()
+    result = run(fail=case in ("conflict", "link", "rollback"))
+    assert previous == (active.stat().st_ino, active.read_bytes())
+    if case in ("empty_dir", "missing_dir"):
+        assert not old.exists()
+        assert new.read_bytes() == embedded.read_bytes() == (package / RESOURCE).read_bytes()
+        (saved,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.*/previous-gui.json")
+        assert saved.read_text() == original
+        assert "Requested GUI v2 plugin rescan" in result.stdout
+    else:
+        assert old.read_text() == ("local" if case == "custom" else original)
+        assert embedded.read_text() == original
+        assert new.is_symlink() == (case == "link")
+        if case == "conflict":
+            assert new.read_text() == "unrelated"

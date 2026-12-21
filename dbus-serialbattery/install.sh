@@ -80,17 +80,17 @@ import sys
 source, staged = map(Path, sys.argv[1:])
 raw = source.read_bytes()
 plugin = json.loads(raw)
-if plugin.get("name") != "dbus_serialbattery":
+if plugin.get("name") != "dbus-serialbattery":
     raise SystemExit("Unexpected GUI v2 plugin name")
 resource = base64.b64decode(plugin["resource"], validate=True)
-if not resource.startswith(b"qres") or "dbus_serialbattery".encode("utf-16-be") not in resource:
+if not resource.startswith(b"qres") or "dbus-serialbattery".encode("utf-16-be") not in resource:
     raise SystemExit("Invalid GUI v2 Qt resource")
 pages = {"": "general", "CellVoltages": "cell_voltages", "Settings": "settings", "TimeToSoc": "time_to_soc"}
 entries = [entry for entry in plugin["integrations"]
            if entry.get("type") == 2 and str(entry.get("productId")).lower() == "0xba77"]
 for suffix, title in pages.items():
     page = "PageBatteryDbusSerialbattery" + suffix + ".qml"
-    titles = [entry.get("title") for entry in entries if entry.get("url") == "qrc:/dbus_serialbattery/" + page]
+    titles = [entry.get("title") for entry in entries if entry.get("url") == "qrc:/dbus-serialbattery/" + page]
     if titles != ["dbus_serialbattery_" + title + "_title"] or page.encode("utf-16-be") not in resource:
         raise SystemExit("Missing or invalid GUI v2 page registration: " + page)
 staged.write_bytes(raw)
@@ -240,18 +240,18 @@ tfx_first_install() (
         exit 1
     fi
     local enabled=/data/apps/enabled
-    local gui_dir="$enabled/dbus_serialbattery/gui-v2"
-    local plugin="$gui_dir/dbus_serialbattery.json"
+    local gui_dir="$enabled/dbus-serialbattery/gui-v2"
+    local plugin="$gui_dir/dbus-serialbattery.json"
     local gui_mode=unsupported
     local gui_entry="$enabled/dbus_serialbattery" old_gui=/data/apps/dbus-serialbattery
     local stale_gui=0 detached_gui=0
     if (( venus_version >= $(versionStringToNumber "v3.80~21") )); then
-        if [[ -e "$enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json" ]]; then
+        if [[ -e "$gui_entry/gui-v2/dbus_serialbattery.json" ]]; then
             echo "Previous GUI plugin is still enabled. Remove it with its own uninstaller first." >&2
             exit 1
         fi
         tfx_stage_gui_v2 "$source/qml/plugin/v3.80_21.json" "$work/plugin.json"
-        for item in "$enabled" "$enabled/dbus_serialbattery" "$gui_dir" "$plugin"; do
+        for item in "$enabled" "$gui_entry" "$enabled/dbus-serialbattery" "$gui_dir" "$plugin"; do
             if [[ "$item" == "$gui_entry" && -L "$item" && ! -e "$old_gui" && ! -L "$old_gui" ]] &&
                 [[ "$(readlink "$item")" == "$old_gui" ]]; then
                 stale_gui=1
@@ -407,15 +407,24 @@ TFX_LINK
             detached_gui=1
             echo "Saved obsolete GUI v2 link target in $saved/gui-link-target"
         fi
-        for item in "$enabled" "$enabled/dbus_serialbattery" "$gui_dir"; do
-            [[ ! -L "$item" ]] || exit 1
-            if [[ ! -d "$item" ]]; then
-                mkdir -m 755 "$item"
-                made_dirs=("$item" "${made_dirs[@]}")
+        # Expose the complete application to the enabled-directory watcher in one rename.
+        [[ ! -L "$enabled" && ! -L "$enabled/dbus-serialbattery" && ! -L "$gui_dir" ]] || exit 1
+        if [[ ! -d "$enabled" ]]; then
+            mkdir -m 755 "$enabled"
+            made_dirs+=("$enabled")
+        fi
+        if [[ ! -d "$enabled/dbus-serialbattery" ]]; then
+            mkdir -m 755 "$work/gui-app" "$work/gui-app/gui-v2"
+            python3 -B -c 'import os, sys; os.link(sys.argv[1], sys.argv[2]); os.rename(sys.argv[3], sys.argv[4])' \
+                "$work/plugin.json" "$work/gui-app/gui-v2/dbus-serialbattery.json" "$work/gui-app" "$enabled/dbus-serialbattery"
+            made_dirs=("$gui_dir" "$enabled/dbus-serialbattery" "${made_dirs[@]}")
+        else
+            if [[ ! -d "$gui_dir" ]]; then
+                mkdir -m 755 "$gui_dir"
+                made_dirs=("$gui_dir" "${made_dirs[@]}")
             fi
-        done
-        # Publish complete JSON atomically on /data, without replacing a local plugin.
-        python3 -B -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$work/plugin.json" "$plugin"
+            python3 -B -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$work/plugin.json" "$plugin"
+        fi
     fi
     if [[ "$gui_mode" != unsupported ]]; then
         cmp "$app/qml/plugin/v3.80_21.json" "$plugin"
@@ -444,6 +453,7 @@ TFX_LINK
     ln "$work/serial.conf" "$conf"
     trap - EXIT
     if [[ "$gui_mode" != unsupported ]]; then
+        touch -c "$enabled/dbus-serialbattery" || echo "Check GUI v2 plugin reload." >&2
         echo "GUI v2 plugin registered for General, Cell Voltages, Settings and Time to SoC."
     fi
     echo "TFX installed for serial discovery."
@@ -585,6 +595,34 @@ if (not uninstaller.is_symlink() and uninstaller.is_file()
         and hashlib.sha256(uninstaller.read_bytes()).hexdigest() == "7ee012edacf98517cb5282e529b58023c1714e584cc8a815fdbaf8c14bb54ef7"):
     files.append("uninstall.sh")
 
+# Upgrade only known, unmodified TFX helpers and the exact former plugin.
+for name, digest in {
+    "custom-gui-install.sh": "f02e25b879bb356399d1dce2f0c30055711eeb3cf56b07f234f8767e369ae44d",
+    "custom-gui-uninstall.sh": "d337a016bff94ba768a99fba97c95396c4c2b58d236c2438c1714035934aca5d",
+}.items():
+    path = app / name
+    if not path.is_symlink() and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+        files.append(name)
+
+enabled = Path("/data/apps/enabled")
+old = enabled / "dbus_serialbattery/gui-v2/dbus_serialbattery.json"
+new = enabled / "dbus-serialbattery/gui-v2/dbus-serialbattery.json"
+resource = "qml/plugin/v3.80_21.json"
+previous = "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10"
+
+
+def stock(path, digest):
+    return (not any(p.is_symlink() for p in (path, path.parent, path.parent.parent, path.parent.parent.parent))
+            and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
+
+
+migrate = stock(old, previous) and stock(app / resource, previous)
+if migrate:
+    if (not stock(source / resource, "ac1d9aac1ae6c4505718f2c430408403dbf51de553758b50715c5e1d2adbb8a2")
+            or any(p.is_symlink() for p in (new, new.parent, new.parent.parent)) or new.exists()):
+        raise SystemExit("Conflicting GUI v2 registration. Preserving both paths.")
+    files.append(resource)
+
 for root in (app, source, backup):
     if (root / "bms").is_symlink():
         raise SystemExit("Unexpected bms symlink")
@@ -701,6 +739,33 @@ try:
         if not healthy(snapshot(service)[1], instances[service]):
             raise RuntimeError("Final health check failed")
     verify(source, files + ["config.ini"])
+    if migrate:
+        if not stock(old, previous) or any(p.is_symlink() for p in (new.parent, new.parent.parent)):
+            raise RuntimeError("GUI registration changed during update")
+        # A previous installation can leave the original directory empty.
+        with tempfile.TemporaryDirectory(dir=source) as stage:
+            staged = Path(stage) / "dbus-serialbattery.json"
+            staged.write_bytes((source / resource).read_bytes())
+            staged.chmod(0o644)
+            for folder in (new.parent.parent, new.parent):
+                if not folder.exists():
+                    folder.mkdir()
+                    folder.chmod(0o755)
+            os.link(staged, new)
+            try:
+                if new.read_bytes() != (app / resource).read_bytes() or not stock(old, previous):
+                    raise RuntimeError("GUI plugin verification failed")
+                os.rename(old, backup / "previous-gui.json")
+            except BaseException:
+                if new.samefile(staged):
+                    new.unlink()
+                raise
+        for directory in (old.parent, old.parent.parent):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+        print("Migrated stock TFX plugin to", new)
 except BaseException:
     print("Restoring driver files from", backup, flush=True)
     for name in reversed(changed):
@@ -709,6 +774,13 @@ except BaseException:
     for service in reversed(started):
         restart(service, False)
     raise
+if stock(new, "ac1d9aac1ae6c4505718f2c430408403dbf51de553758b50715c5e1d2adbb8a2"):
+    # Notify the GUI watcher on enabled without touching the JSON or restarting shared services.
+    try:
+        os.utime(new.parent.parent, follow_symlinks=False)
+        print("Requested GUI v2 plugin rescan.")
+    except OSError as exc:
+        print("GUI rescan failed:", exc, file=sys.stderr)
 TFX_UPDATE
     echo "Installed teefixx/tfx-custom. All detected Daly services online."
 )
@@ -780,7 +852,7 @@ if [ -z "$1" ]; then
                 ;;
             "TFX - teefixx/tfx-custom (automatic install or update)")
                 if [[ -e "$TFX_APP" ]]; then
-                    echo "Back up, update and restart Daly services one at a time."
+                    echo "Back up, migrate the stock underscore GUI plugin if present and restart Daly services one at a time."
                 else
                     echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
                     echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately."
