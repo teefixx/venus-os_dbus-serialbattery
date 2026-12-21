@@ -22,6 +22,10 @@ from re import sub
 import sys
 
 
+def _level(byte, shift):
+    return min((byte >> shift) & 3, 2)
+
+
 def detect_daly(port, address=None):
     """Probe only the configured address or the two standard Daly addresses."""
     addresses = [bytes.fromhex(address.replace("0x", ""))] if address else [bytes([64]), bytes([128])]
@@ -81,7 +85,7 @@ class Daly(Battery):
     command_status = b"\x94"
     command_cell_volts = b"\x95"
     command_cell_balance = b"\x97"  # no reply
-    command_alarm = b"\x98"  # no reply
+    command_alarm = b"\x98"
     command_disable_discharge_mos = b"\xd9"
     command_disable_charge_mos = b"\xda"
 
@@ -263,107 +267,36 @@ class Daly(Battery):
         return False
 
     def read_alarm_data(self, ser):
-        alarm_data = self.request_data(ser, self.command_alarm)
-        # check if connection success
-        if alarm_data is False:
-            logger.warning("No data received in read_alarm_data()")
+        """Decode Daly UART/485 0x98. A missing frame must not clear a reported alarm."""
+        data = self.request_data(ser, self.command_alarm)
+        if not data or len(data) != 8:
+            logger.debug("No valid data received in read_alarm_data()")
             return False
 
-        (
-            al_volt,
-            al_temp,
-            al_crnt_soc,
-            al_diff,
-            al_mos,
-            al_misc1,
-            al_misc2,
-            al_fault,
-        ) = unpack_from(">bbbbbbbb", alarm_data)
+        voltage, temperature, current_soc, difference, mos, system, module, _fault_code = data
+        p = self.protection
+        # Two adjacent bits encode warning and alarm. Alarm wins if both are set.
+        p.high_cell_voltage = _level(voltage, 0)
+        p.low_cell_voltage = _level(voltage, 2)
+        p.high_voltage = _level(voltage, 4)
+        p.low_voltage = _level(voltage, 6)
+        p.high_charge_temperature = _level(temperature, 0)
+        p.low_charge_temperature = _level(temperature, 2)
+        p.high_temperature = _level(temperature, 4)
+        p.low_temperature = _level(temperature, 6)
+        charge, discharge = (2, 0) if INVERT_CURRENT_MEASUREMENT == -1 else (0, 2)
+        p.high_charge_current = _level(current_soc, charge)
+        p.high_discharge_current = _level(current_soc, discharge)
+        p.low_soc = _level(current_soc, 6)
+        p.cell_imbalance = _level(difference, 0)
 
-        if al_volt & 48:
-            # High voltage levels - Alarm
-            self.protection.high_voltage = 2
-        elif al_volt & 15:
-            # High voltage Warning levels - Pre-alarm
-            self.protection.high_voltage = 1
-        else:
-            self.protection.high_voltage = 0
-
-        if al_volt & 128:
-            # Low voltage level - Alarm
-            self.protection.low_voltage = 2
-        elif al_volt & 64:
-            # Low voltage Warning level - Pre-alarm
-            self.protection.low_voltage = 1
-        else:
-            self.protection.low_voltage = 0
-
-        if al_temp & 2:
-            # High charge temp - Alarm
-            self.protection.high_charge_temperature = 2
-        elif al_temp & 1:
-            # High charge temp - Pre-alarm
-            self.protection.high_charge_temperature = 1
-        else:
-            self.protection.high_charge_temperature = 0
-
-        if al_temp & 8:
-            # Low charge temp - Alarm
-            self.protection.low_charge_temperature = 2
-        elif al_temp & 4:
-            # Low charge temp - Pre-alarm
-            self.protection.low_charge_temperature = 1
-        else:
-            self.protection.low_charge_temperature = 0
-
-        if al_temp & 32:
-            # High discharge temp - Alarm
-            self.protection.high_temperature = 2
-        elif al_temp & 16:
-            # High discharge temp - Pre-alarm
-            self.protection.high_temperature = 1
-        else:
-            self.protection.high_temperature = 0
-
-        if al_temp & 128:
-            # Low discharge temp - Alarm
-            self.protection.low_temperature = 2
-        elif al_temp & 64:
-            # Low discharge temp - Pre-alarm
-            self.protection.low_temperature = 1
-        else:
-            self.protection.low_temperature = 0
-
-        # When INVERT_CURRENT_MEASUREMENT == -1 the BMS's charge/discharge
-        # polarity is swapped relative to the driver's convention, so the
-        # alarm bits must be mapped accordingly.
-        if INVERT_CURRENT_MEASUREMENT == -1:
-            charge_alarm_bit, charge_prealarm_bit = 8, 4
-            discharge_alarm_bit, discharge_prealarm_bit = 2, 1
-        else:
-            charge_alarm_bit, charge_prealarm_bit = 2, 1
-            discharge_alarm_bit, discharge_prealarm_bit = 8, 4
-
-        if al_crnt_soc & charge_alarm_bit:
-            # High charge current - Alarm
-            self.protection.high_charge_current = 2
-        elif al_crnt_soc & charge_prealarm_bit:
-            # High charge current - Pre-alarm
-            self.protection.high_charge_current = 1
-        else:
-            self.protection.high_charge_current = 0
-
-        if al_crnt_soc & discharge_alarm_bit:
-            # High discharge current - Alarm
-            self.protection.high_discharge_current = 2
-        elif al_crnt_soc & discharge_prealarm_bit:
-            # High discharge current - Pre-alarm
-            self.protection.high_discharge_current = 1
-        else:
-            self.protection.high_discharge_current = 0
-
-        self.protection.low_soc = 2 if al_crnt_soc & 128 else 1 if al_crnt_soc & 64 else 0
-
+        # Single-bit hardware faults have no pre-alarm level.
+        p.high_internal_temperature = 2 if mos & 0x03 else 0
+        p.battery_temperature_sensor = 2 if system & 0x04 else 0
+        # MOS sensor/switch faults, BMS electronics/communications (except the
+        # cell temperature sensor above), and current or pack measurement faults.
+        # Short-circuit and low-voltage charge protection are not internal errors.
+        p.internal_failure = 2 if (mos & 0xFC or system & 0xFB or module & 0x03) else 0
         return True
 
     def read_cells_volts(self, ser):

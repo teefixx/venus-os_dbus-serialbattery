@@ -28,6 +28,12 @@ class Protection(object):
         # current values
         self.high_voltage: int = None
         self.low_voltage: int = None
+        self.high_cell_voltage: int = None
+        self.low_cell_voltage: int = None
+        self.cell_imbalance: int = None
+        self.high_internal_temperature: int = None
+        self.battery_temperature_sensor: int = None
+        self.internal_failure: int = None
         self.low_soc: int = None
         self.high_charge_current: int = None
         self.high_discharge_current: int = None

@@ -264,3 +264,94 @@ def test_current_average_uses_valid_samples_in_last_30_seconds():
         assert bus["/CurrentAvg"] is None
         sample(-2)
         assert bus["/CurrentAvg"] == -2
+
+
+# (byte offset, warning bit, corresponding GUI alarm). The next bit is level 2.
+@pytest.mark.parametrize(
+    "offset,bit,name",
+    [
+        (0, 0, "HighCellVoltage"),
+        (0, 2, "LowCellVoltage"),
+        (0, 4, "HighVoltage"),
+        (0, 6, "LowVoltage"),
+        (1, 0, "HighChargeTemperature"),
+        (1, 2, "LowChargeTemperature"),
+        (1, 4, "HighTemperature"),
+        (1, 6, "LowTemperature"),
+        (2, 0, "HighChargeCurrent"),
+        (2, 2, "HighDischargeCurrent"),
+        (2, 6, "LowSoc"),
+        (3, 0, "CellImbalance"),
+    ],
+)
+def test_alarm_pairs(offset, bit, name):
+    h, b, bus = registered()
+    path = "/Alarms/" + name
+    assert bus[path] is None and path not in bus.writable
+    for bits, expected in [(1, 1), (2, 2), (3, 2), (0, 0)]:
+        frame = bytearray(8)
+        frame[offset] = bits << bit
+        b.request_data.return_value = frame
+        assert b.read_alarm_data(None)
+        b.request_data.assert_called_with(None, bytes([0x98]))
+        h.publish_dbus()
+        assert bus[path] == expected
+        assert not any(v for k, v in bus.items() if k.startswith("/Alarms/") and k != path)
+
+
+@pytest.mark.parametrize(
+    "offset,mask,name",
+    [
+        (4, 0x03, "HighInternalTemperature"),
+        (4, 0xFC, "InternalFailure"),
+        (5, 0x04, "BatteryTemperatureSensor"),
+        (5, 0xFB, "InternalFailure"),
+        (6, 0x03, "InternalFailure"),
+    ],
+)
+def test_binary_hardware_faults(offset, mask, name):
+    h, b, bus = registered()
+    path = "/Alarms/" + name
+    for bit in range(8):
+        if mask & (1 << bit):
+            frame = bytearray(8)
+            frame[offset] = 1 << bit
+            b.request_data.return_value = frame
+            assert b.read_alarm_data(None)
+            h.publish_dbus()
+            assert bus[path] == 2
+            assert not any(v for k, v in bus.items() if k.startswith("/Alarms/") and k != path)
+    b.request_data.return_value = bytes(8)
+    assert b.read_alarm_data(None)
+    h.publish_dbus()
+    assert bus[path] == 0
+
+
+def test_simultaneous_alarms_invalid_frame_and_offline_reset():
+    h, b, bus = registered()
+    b.request_data.return_value = bytes([0x12, 0, 0, 1, 2, 0x0C, 0, 0])
+    assert b.read_alarm_data(None)
+    h.publish_dbus()
+    paths = {k: v for k, v in bus.items() if k.startswith("/Alarms/") and k != "/Alarms/BmsCable"}
+    assert len(paths) == 15
+    assert paths["/Alarms/HighCellVoltage"] == 2 and paths["/Alarms/HighVoltage"] == 1
+    assert paths["/Alarms/CellImbalance"] == 1
+    assert paths["/Alarms/BatteryTemperatureSensor"] == paths["/Alarms/InternalFailure"] == paths["/Alarms/HighInternalTemperature"] == 2
+    for reply in [False, bytes(7), bytes(9)]:
+        b.request_data.return_value = reply
+        assert not b.read_alarm_data(None)
+        h.publish_dbus()
+        assert all(bus[k] == v for k, v in paths.items())
+    b.init_values()
+    h.publish_dbus()
+    assert all(bus[k] is None for k in paths)
+
+
+def test_unrelated_flags_and_polarity(monkeypatch):
+    h, b, bus = registered()
+    monkeypatch.setattr("bms.daly.INVERT_CURRENT_MEASUREMENT", -1)
+    b.request_data.return_value = bytes([0, 0, 0x39, 0xFC, 0, 0, 0xFC, 0xFF])
+    assert b.read_alarm_data(None)
+    h.publish_dbus()
+    alarms = {k: v for k, v in bus.items() if k.startswith("/Alarms/") and v}
+    assert alarms == {"/Alarms/HighChargeCurrent": 2, "/Alarms/HighDischargeCurrent": 1}

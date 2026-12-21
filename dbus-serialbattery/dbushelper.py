@@ -108,6 +108,12 @@ def get_bus(dbus_name: str) -> dbus.bus.BusConnection:
 ALARMS = {
     "HighVoltage": "high_voltage",
     "LowVoltage": "low_voltage",
+    "HighCellVoltage": "high_cell_voltage",
+    "LowCellVoltage": "low_cell_voltage",
+    "CellImbalance": "cell_imbalance",
+    "HighInternalTemperature": "high_internal_temperature",
+    "BatteryTemperatureSensor": "battery_temperature_sensor",
+    "InternalFailure": "internal_failure",
     "LowSoc": "low_soc",
     "HighChargeCurrent": "high_charge_current",
     "HighDischargeCurrent": "high_discharge_current",
