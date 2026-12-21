@@ -502,7 +502,10 @@ def test_gui_resource_matches_flashmq_and_has_no_balancer():
         pos += size + 4
         if data[4:5] == b"x":
             data = zlib.decompress(data[4:])
-        if b"DeviceListPluginPage" in data:
+        if b"PluginDevicePage {" in data:
+            assert b"import Victron.GuiPlugins" in data and b"root.serviceUid" in data
+            assert b"DeviceListPluginPage" not in data and b"Victron.VenusOS" not in data
+            assert data in [path.read_bytes() for path in (DRIVER.parent / "gui-v2").glob("*.qml")]
             pages.append(data)
     assert len(pages) == 4
     combined = b"".join(pages)
@@ -819,21 +822,38 @@ def test_uninstall_waits_for_logger(tmp_path, install, stuck):
     assert log.exists() == app.exists() == stuck
 
 
-def previous_gui():
-    import base64
+def previous_gui(root, digest):
+    import hashlib
 
-    # Reconstruct the previous Qt directory record and URLs without a second binary fixture.
-    text = (DRIVER / RESOURCE).read_text()
-    encoded = json.loads(text)["resource"]
-    data = bytearray(base64.b64decode(encoded))
-    names = int.from_bytes(data[16:20], "big")
-    assert data[names : names + 6] == bytes.fromhex("001201bd6159")
-    data[names : names + 42] = bytes.fromhex("001201bd55d9") + "dbus-serialbattery".encode("utf-16-be")
-    return (
-        text.replace(encoded, base64.b64encode(data).decode())
-        .replace('"name": "dbus_serialbattery"', '"name": "dbus-serialbattery"')
-        .replace("qrc:/dbus_serialbattery/", "qrc:/dbus-serialbattery/")
-    )
+    # Substitute a small test payload for a historical resource in the sandbox only.
+    text = "legacy GUI " + digest
+    menu = root / "menu"
+    assert digest in menu.read_text()
+    menu.write_text(menu.read_text().replace(digest, hashlib.sha256(text.encode()).hexdigest()))
+    return text
+
+
+@pytest.mark.parametrize("case", ["stock", "custom", "rollback"])
+def test_gui_api_upgrade(tmp_path, install, case):
+    run, package, _ = install
+    run()
+    add_service(tmp_path)
+    original = previous_gui(tmp_path, "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10")
+    embedded = tmp_path / APP / RESOURCE
+    active = tmp_path / PLUGIN
+    write(embedded, original)
+    write(active, "custom" if case == "custom" else original)
+    if case == "rollback":
+        add_service(tmp_path, "ttyUSB1")
+        write(tmp_path / "fail-once", "")
+    run(fail=case == "rollback")
+    if case == "stock":
+        assert active.read_bytes() == embedded.read_bytes() == (package / RESOURCE).read_bytes()
+        (saved,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.*/previous-gui.json")
+        assert saved.read_text() == original
+    else:
+        assert active.read_text() == ("custom" if case == "custom" else original)
+        assert embedded.read_text() == original
 
 
 @pytest.mark.parametrize("case", ["empty_dir", "missing_dir", "conflict", "custom", "link", "rollback"])
@@ -844,7 +864,7 @@ def test_invalid_hyphenated_gui_update(tmp_path, install, case):
     old = tmp_path / "data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json"
     new = tmp_path / PLUGIN
     embedded = tmp_path / APP / RESOURCE
-    original = previous_gui()
+    original = previous_gui(tmp_path, "ac1d9aac1ae6c4505718f2c430408403dbf51de553758b50715c5e1d2adbb8a2")
     new.unlink()
     if case == "missing_dir":
         new.parent.rmdir()

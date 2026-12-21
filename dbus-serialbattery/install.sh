@@ -616,9 +616,16 @@ def stock(path, digest):
             and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
 
 
+current_gui = "3820a9b24866918c122076d568673a3d4aa82671e321ecddf17568a05492c008"
+legacy_gui = "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10"
+upgrade_gui = stock(new, legacy_gui) and stock(app / resource, legacy_gui)
+if upgrade_gui:
+    if not stock(source / resource, current_gui) or old.exists() or old.is_symlink():
+        raise SystemExit("Unexpected GUI package or conflicting registration")
+    files.append(resource)
 migrate = stock(old, previous) and stock(app / resource, previous)
 if migrate:
-    if (not stock(source / resource, "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10")
+    if (not stock(source / resource, current_gui)
             or any(p.is_symlink() for p in (new, new.parent, new.parent.parent)) or new.exists()):
         raise SystemExit("Conflicting GUI v2 registration. Preserving both paths.")
     files.append(resource)
@@ -739,6 +746,19 @@ try:
         if not healthy(snapshot(service)[1], instances[service]):
             raise RuntimeError("Final health check failed")
     verify(source, files + ["config.ini"])
+    if upgrade_gui:
+        if not stock(new, legacy_gui) or not stock(app / resource, current_gui):
+            raise RuntimeError("GUI registration changed during update")
+        saved = backup / "previous-gui.json"
+        with saved.open("xb") as output:
+            output.write(new.read_bytes())
+        if not stock(saved, legacy_gui) or not stock(new, legacy_gui):
+            raise RuntimeError("GUI backup mismatch")
+        replace(new, (app / resource).read_bytes())
+        if not stock(new, current_gui):
+            replace(new, saved.read_bytes())
+            raise RuntimeError("GUI verification failed")
+        print("Updated stock TFX plugin to Victron.GuiPlugins 1.0")
     if migrate:
         if not stock(old, previous) or any(p.is_symlink() for p in (new.parent, new.parent.parent)):
             raise RuntimeError("GUI registration changed during update")
@@ -783,7 +803,7 @@ except BaseException:
     for service in reversed(started):
         restart(service, False)
     raise
-if stock(new, "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10"):
+if stock(new, current_gui):
     # Notify the GUI watcher on enabled without touching the JSON or restarting shared services.
     try:
         os.utime(new.parent.parent, follow_symlinks=False)
@@ -861,7 +881,7 @@ if [ -z "$1" ]; then
                 ;;
             "TFX - teefixx/tfx-custom (automatic install or update)")
                 if [[ -e "$TFX_APP" ]]; then
-                    echo "Back up, migrate the stock hyphenated GUI plugin if present and restart Daly services one at a time."
+                    echo "Back up, upgrade the stock TFX GUI plugin if present and restart Daly services one at a time."
                 else
                     echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
                     echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately."
