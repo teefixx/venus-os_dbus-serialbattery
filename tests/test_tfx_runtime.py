@@ -73,7 +73,7 @@ def test_loss_and_recovery():
 
 def simulated():
     b = battery()
-    for name in ("soc_data", "fed_data", "cell_voltage_range_data", "alarm_data", "temperature_range_data", "balance_state", "cells_volts"):
+    for name in ("soc_data", "fed_data", "cell_voltage_range_data", "alarm_data", "temperature_range_data", "cells_volts"):
         setattr(b, "read_" + name, Mock(return_value=True))
     return b
 
@@ -85,7 +85,6 @@ def test_poll_budget():
             clock.return_value = tick
             assert b.refresh_data()
         assert port.call_count == 1
-        assert b.read_balance_state.call_count == 12
         assert b.read_cells_volts.call_count == b.read_alarm_data.call_count == 60
         assert b.diagnostics["SuccessfulPolls"] == 60
         b.disconnect()
@@ -175,7 +174,6 @@ def test_serial_poll_and_16_cells_with_node_red_values():
         (0x91, pack(">HBHBxx", 3321, 10, 3301, 5)),
         (0x98, bytes(8)),
         (0x92, pack(">BBBBxxxx", 67, 2, 61, 1)),
-        (0x97, bytes(8)),
     ]
     for i in range(6):
         payloads.append((0x95, pack(">BHHHx", i + 1, 3301 + i, 3302 + i, 3303 + i)))
@@ -188,7 +186,7 @@ def test_serial_poll_and_16_cells_with_node_red_values():
         ser.read_until.return_value = b"\xa5"
         ser.read.side_effect = replies
         h.publish_battery(loop)
-        assert [call.args[0][2] for call in ser.write.call_args_list] == [0x90, 0x93, 0x91, 0x98, 0x92, 0x97, 0x95]
+        assert [call.args[0][2] for call in ser.write.call_args_list] == [0x90, 0x93, 0x91, 0x98, 0x92, 0x95]
         loop.quit.assert_not_called()
     data = h._dbusservice
     assert data["/Connected"] == 1 and data["/Dc/0/Current"] == -12.5

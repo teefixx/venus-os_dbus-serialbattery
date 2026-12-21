@@ -44,7 +44,6 @@ def test_daly_fields_and_node_red_values():
         b.command_minmax_cell_volts: pack(">HBHBxx", 3456, 1, 3012, 2),
         b.command_minmax_temperature: pack(">BBBBxxxx", 71, 5, 53, 3),
         b.command_alarm: bytes([48, 2, 128, 0, 0, 0, 0, 0]),
-        b.command_cell_balance: pack(">Q", 1 << 48),
         b.command_cell_volts: pack(">BHHHx", 1, 3210, 3207, 3232),
     }
     b.request_data.side_effect = lambda ser, cmd, **kw: frames[cmd]
@@ -62,7 +61,8 @@ def test_daly_fields_and_node_red_values():
         assert bus["/History/ChargeCycles"] == 123
         assert bus["/System/MinCellVoltage"] == 3.012 and bus["/System/MinVoltageCellId"] == "C2"
         assert bus["/System/MaxCellVoltage"] == 3.456 and bus["/System/MaxVoltageCellId"] == "C1"
-        assert bus["/Voltages/Cell1"] == 3.210 and bus["/Balances/Cell1"] == 1
+        assert bus["/Voltages/Cell1"] == 3.210
+        assert not any(key.startswith("/Balances/") for key in bus)
         assert bus["/Io/AllowToCharge"] == 1 and bus["/Io/AllowToDischarge"] == 0
         assert bus["/Alarms/LowSoc"] == bus["/Alarms/HighVoltage"] == bus["/Alarms/HighChargeTemperature"] == 2
         frames[b.command_soc] = pack(">HHHH", 103, 0, 33000, 415)
@@ -379,7 +379,7 @@ def test_optional_mos_poll_and_recovery():
         h, b, bus = registered(64)
         cells = b.cells
         other = registered(65)[2]
-        for name in ("soc_data", "fed_data", "cell_voltage_range_data", "temperature_range_data", "balance_state", "cells_volts"):
+        for name in ("soc_data", "fed_data", "cell_voltage_range_data", "temperature_range_data", "cells_volts"):
             setattr(b, "read_" + name, Mock(return_value=True))
         alarm = bytearray(8)
         replies = iter([65, False, bytes(7), bytes(9), bytes([4]) + bytes(6) + bytes([63]), 0, 64, 66])
@@ -410,7 +410,6 @@ def test_optional_mos_poll_and_recovery():
             assert b.cells is cells and b.cell_count == 3 and b.charge_cycles == 123
             assert other[path] == 25
         assert requests == list(range(5, 41, 5))
-        assert b.read_balance_state.call_count == 9
         assert port.call_count == 1
 
 
@@ -418,7 +417,7 @@ def test_mos_refresh_budget_and_bad_checksum():
     with patch("bms.daly.monotonic", return_value=0) as clock, patch("bms.daly.open_serial_port") as port, patch("bms.daly.sleep"):
         h, b, bus = registered(64)
         del b.request_data
-        for name in ("soc_data", "fed_data", "cell_voltage_range_data", "alarm_data", "temperature_range_data", "balance_state", "cells_volts"):
+        for name in ("soc_data", "fed_data", "cell_voltage_range_data", "alarm_data", "temperature_range_data", "cells_volts"):
             setattr(b, "read_" + name, Mock(return_value=True))
         ser = port.return_value
         ser.read_until.return_value = bytes([0xA5])

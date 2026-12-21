@@ -14,7 +14,7 @@ class TestDalyCells(TestCase):
         battery.request_data = Mock(return_value=pack(">bb??bhx", 16, 2, True, True, 0, 3))
         self.assertTrue(battery.read_status_data(None))
         self.assertEqual(len(battery.cells), 16)
-        self.assertTrue(all(cell.balance is None for cell in battery.cells))
+        self.assertTrue(all(cell.voltage is None and not hasattr(cell, "balance") for cell in battery.cells))
         first = battery.cells[0]
         self.assertTrue(battery.read_status_data(None))
         self.assertIs(first, battery.cells[0])

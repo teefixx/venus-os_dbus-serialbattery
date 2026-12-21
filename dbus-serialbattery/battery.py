@@ -45,7 +45,6 @@ class Protection(object):
 
 @dataclass
 class Cell:
-    balance: bool = None
     voltage: float = None
 
 
@@ -76,7 +75,7 @@ class Battery:
         self.temperature_min_id = self.temperature_max_id = None
         self.protection = Protection()
         for cell in self.cells:
-            cell.voltage = cell.balance = None
+            cell.voltage = None
 
     def _expire_samples(self, now):
         while self._current_samples and self._current_samples[0][0] <= now - 30:

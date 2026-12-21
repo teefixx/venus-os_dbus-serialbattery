@@ -643,8 +643,6 @@ class DbusHelper:
             for number, cell in enumerate(b.cells, 1):
                 path = f"/Cell/{number}/Volts" if fmt & 2 else f"/Voltages/Cell{number}"
                 values[path] = cell.voltage
-                if fmt & 1:
-                    values[f"/Balances/Cell{number}"] = int(cell.balance) if cell.balance is not None else None
         return values
 
     def publish_dbus(self):

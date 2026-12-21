@@ -357,7 +357,7 @@ def _get_capture_logger(capture_id: str) -> logging.Logger:
 def _capture_serialize(value: Any) -> Any:
     """
     Recursively reduce a value to something JSON serializable for the capture log.
-    Objects that look like battery.Cell (duck-typed via .voltage/.balance) are unwrapped to a dict,
+    Cell objects are reduced to voltage readings,
     everything else that isn't a plain primitive/list/dict is replaced by its type name so that
     non-serializable internals (serial ports, BLE clients, ...) never break the capture.
 
@@ -368,8 +368,8 @@ def _capture_serialize(value: Any) -> Any:
         return value
     if isinstance(value, (bytes, bytearray)):
         return value.hex()
-    if hasattr(value, "voltage") and hasattr(value, "balance"):
-        return {"voltage": value.voltage, "balance": value.balance}
+    if type(value).__name__ == "Cell" and hasattr(value, "voltage"):
+        return {"voltage": value.voltage}
     if isinstance(value, dict):
         return {str(k): _capture_serialize(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

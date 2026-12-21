@@ -67,7 +67,6 @@ class Daly(Battery):
             LastSuccessAgeSeconds=-1,
             LastSuccessDurationMs=-1,
         )
-        self._next_balance = 0.0
         self._next_mos = 0.0
         self._mos_sensor_fault = False
         self._failed_cycles = 0
@@ -86,7 +85,6 @@ class Daly(Battery):
     command_fet = b"\x93"  # no reply
     command_status = b"\x94"
     command_cell_volts = b"\x95"
-    command_cell_balance = b"\x97"  # no reply
     command_alarm = b"\x98"
     command_disable_discharge_mos = b"\xd9"
     command_disable_charge_mos = b"\xda"
@@ -149,7 +147,6 @@ class Daly(Battery):
 
     def disconnect(self):
         port, self._serial = self._serial, None
-        self._next_balance = 0.0
         if port is not None:
             try:
                 port.close()
@@ -176,11 +173,6 @@ class Daly(Battery):
             success = self.read_cell_voltage_range_data(ser) and success
             success = self.read_alarm_data(ser) and success
             success = self.read_temperature_range_data(ser) and success
-            if monotonic() >= self._next_balance:
-                if self.read_balance_state(ser):
-                    self._next_balance = monotonic() + 5.0
-                else:
-                    success = False
             success = self.read_cells_volts(ser) and success
             if success:
                 self.write_soc_and_datetime(ser)
@@ -373,22 +365,6 @@ class Daly(Battery):
         # Voltage is returned in mV
         self.cell_max_voltage = cell_max_voltage / 1000
         self.cell_min_voltage = cell_min_voltage / 1000
-        return True
-
-    def read_balance_state(self, ser):
-        balance_data = self.request_data(ser, self.command_cell_balance)
-        # check if connection success
-        if balance_data is False:
-            logger.debug("No data received in read_balance_state()")
-            return False
-
-        bitdata = unpack_from(">Q", balance_data)[0]
-
-        mask = 1 << 48
-        for i in range(len(self.cells)):
-            self.cells[i].balance = True if bitdata & mask else False
-            mask >>= 1
-
         return True
 
     def read_temperature_range_data(self, ser):
