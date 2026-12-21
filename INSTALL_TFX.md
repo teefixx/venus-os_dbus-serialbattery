@@ -16,6 +16,7 @@ Menu 7 and `--tfx` detect whether the driver exists. No prior SerialBattery inst
 | `/Voltages/CellN`, `/Balances/CellN` | Cell voltage and balance flag in the default format. |
 | `/System/MinCellVoltage`, `/System/MaxCellVoltage` and corresponding cell IDs | The reported Daly range and IDs, independent of the individual cell frame. |
 | `/Dc/0/Temperature` | Maximum temperature from Daly. Minimum and maximum values and sensor IDs are also available under `/System`. |
+| `/System/MOSTemperature` | Optional MOSFET temperature in °C from Daly 0x94 for the GUI v2 General page. See the firmware caveat below. |
 | `/Io/AllowToCharge`, `/Io/AllowToDischarge` | Reported FET flags, blocked if offline or in configuration error. These are not current limits. |
 | `/Info/MaxChargeVoltage`, `/Info/MaxChargeCellVoltage`, `/Info/BatteryLowVoltage`, `/Info/MaxChargeCurrent`, `/Info/MaxDischargeCurrent` | Unavailable. No driver-generated DVCC setpoints. |
 | `/Voltages/Sum` | Sum in V of the last complete, validated cell set from 0x95, rounded to 0.001 V. Formats 2 and 3 use `/Cell/Sum`. |
@@ -28,7 +29,7 @@ The explicit write interface retains `/Settings/ForceChargingOff`, `/Settings/Fo
 
 ## GUI readings and alarms
 
-The General page prefers the cell sum when available. The pack voltage at `/Dc/0/Voltage` and the power calculation still use 0x90. The current average uses samples before smoothing and starts with the first valid sample. Failed reads add no samples. Each BMS has its own window. An offline reset clears the window and the cell sum. No new serial requests or configuration keys are required.
+The General page prefers the cell sum when available. The pack voltage at `/Dc/0/Voltage` and the power calculation still use 0x90. The current average uses samples before smoothing and starts with the first valid sample. Failed reads add no samples. Each BMS has its own window. An offline reset clears the window and the cell sum. The cell sum and current average require no additional serial requests or settings.
 
 The driver uses [Daly UART/485 protocol 0x98](https://www.electronicscomp.com/image/catalog/Daly-UART_485-Communications-Protocol-V1.21-1.pdf#page=6) for the following additional read-only paths. Byte and bit indices start at zero.
 
@@ -43,7 +44,13 @@ The driver uses [Daly UART/485 protocol 0x98](https://www.electronicscomp.com/im
 
 For two-level conditions, 1 means warning and 2 means alarm. Level 2 takes precedence. Active binary faults report 2. A valid clear bit pattern reports 0. A missing or malformed frame leaves the previous state intact until a valid update or offline reset. Pack voltage warnings and alarms use byte 0 bits 4–7 independently of cell voltage. Check downstream flows that previously relied on HighVoltage for cell warnings. BmsCable still tracks driver connectivity only.
 
-The battery temperature on `/Dc/0/Temperature` is the maximum from 0x92. MOS overtemperature indicates a fault and supplies no numeric MOS temperature. The plugin reads `/System/MOSTemperature` only if available.
+### MOSFET temperature on the General page
+
+The read-only path `/System/MOSTemperature` uses the last payload byte of 0x94 (byte 7, frame index 11) minus 40 °C. This follows an [independent protocol analysis](https://github.com/antonkostryukov/daly-bms-protocol). [Daly UART/485 v1.21](https://www.electronicscomp.com/image/catalog/Daly-UART_485-Communications-Protocol-V1.21-1.pdf#page=5) marks this field as reserved. A plausible reading alone cannot identify the sensor. Compare it with the MOS reading in the Daly app at several operating points on each firmware. Use this field for display only. The battery maximum on `/Dc/0/Temperature` still comes from 0x92 and the independent MOS overtemperature alarm from 0x98.
+
+Discovery provides the first sample. Each BMS then gets at most one extra 0x94 request every five seconds, after regular readings and commands, when at least 350 ms remain in its poll interval. The optional request has a 150 ms response deadline and no retries. A timeout or checksum error increments the corresponding diagnostic counter without failing an otherwise successful poll. The default one-second schedule stays in place.
+
+The value becomes unavailable on a missed or invalid refresh, a cell count mismatch, a MOS sensor fault or an offline reset. The driver treats raw zero as padding and rejects results above 125 °C as a plausibility filter. The next valid sample restores the reading. No GUI reinstall or configuration change is needed for the bundled General page.
 
 ## Rated capacity fallback
 

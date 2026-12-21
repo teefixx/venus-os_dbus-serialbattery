@@ -84,3 +84,13 @@ All 142 tests passed through [2129cb9](https://github.com/teefixx/venus-os_dbus-
 - [2129cb9](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/2129cb9f14793cfd6956bf5fd8d0cf991c9bf5f3) exercises isolated warning and alarm bits, simultaneous levels, single-bit hardware faults, polarity inversion, unrelated flags, missing and malformed frames, clearing and offline reset. All 16 published alarm paths including BmsCable match bindings in the packaged GUI v2 General page.
 
 Tests used simulated serial and D-Bus data. No production changes, physical alarm triggering, GUI rendering or live temperature verification were performed.
+
+## Daly MOSFET temperature
+
+All 152 tests passed on [87aefb2](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/87aefb2f5afce1fca437d03a243ab1d65fd58f92) with Python 3.14.6 and pytest 9.2.0. The baseline passed 142 tests. Black 25.1.0 and Flake8 7.5.0 passed on all four changed Python files.
+
+- tests/test_dbushelper_temperature.py covers read-only registration, raw zero, limits, negative and zero temperatures, independent devices, 0x92 separation, offline clearing, sensor faults and recovery.
+- A simulated 41-poll run issued eight optional requests and nine balance requests. Missing, malformed and mismatched 0x94 replies kept the primary polls successful. Separate checks cover a delayed primary poll, checksum rejection, timeout diagnostics and recovery with a valid serial response.
+- Offline replay of two recorded 0x94 and 0x92 response pairs produced distinct MOS and battery readings with matching cycle counts. Inspection of the packaged Qt resource confirmed the General page reads `/System/MOSTemperature` as Celsius.
+
+The tests used simulated serial ports and D-Bus. Live timing, rendering and the firmware-specific sensor identity remain unverified. No production deployment was performed.

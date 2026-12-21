@@ -70,3 +70,9 @@ Review this separation when merging upstream. Keep serial conversion, data valid
 [3092b09](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/3092b0981f92f9ce0641abb07971ed7c4b9e53e3) replaces empty cell sum and current average fields in dbushelper.py. battery.py tracks a 30-second window per BMS. bms/daly.py records a sample once per valid 0x90 reply before smoothing. Keep the GUI sum separate from the measured pack voltage and check for duplicate averaging on upstream merges.
 
 [2129cb9](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/2129cb9f14793cfd6956bf5fd8d0cf991c9bf5f3) separates pack voltage alarms from cell voltage in bms/daly.py. Earlier code treated the low nibble as a pack voltage warning and both high pack voltage levels as alarms. battery.py and dbushelper.py now expose six additional 0x98 conditions. Preserve individual levels and independent paths when merging upstream. See INSTALL_TFX.md for bit assignments and TEST_RESULTS.md for coverage.
+
+## Daly MOSFET temperature
+
+[87aefb2](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/87aefb2f5afce1fca437d03a243ab1d65fd58f92) supplies the existing GUI v2 General binding `/System/MOSTemperature`. Previously bms/daly.py discarded the last byte of the discovery reply and never refreshed 0x94. The new optional read follows the regular poll and leaves the registered cell array, charging permissions and cycle counter intact. battery.py clears the reading on offline reset and dbushelper.py publishes it read-only. No QML or installer change is required.
+
+When merging upstream, check whether the target firmware uses this byte and whether status is already polled. Keep a single bounded request, preserve the independent 0x92 readings and retain invalid values for missing data. See INSTALL_TFX.md for limitations and TEST_RESULTS.md for offline coverage.
