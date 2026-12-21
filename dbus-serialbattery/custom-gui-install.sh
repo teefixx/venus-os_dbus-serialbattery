@@ -1,7 +1,7 @@
 #!/bin/bash
 # Manual registration on systems with the GUI v2 plugin API.
 set -e
-app=/data/apps/dbus-serialbattery
+app=/data/apps/dbus-serialbattery-tfx
 source "$app/functions.sh"
 if (( $(versionStringToNumber "$(head -n 1 /opt/victronenergy/version)") < $(versionStringToNumber "v3.80~21") )); then
     echo "GUI v2 plugin API unavailable." >&2

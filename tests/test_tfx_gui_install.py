@@ -12,7 +12,8 @@ import pytest
 DRIVER = Path(__file__).resolve().parents[1] / "dbus-serialbattery"
 RESOURCE = "qml/plugin/v3.80_21.json"
 PLUGIN = "data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json"
-APP = "data/apps/dbus-serialbattery"
+PREVIOUS = "data/apps/dbus-serialbattery"
+APP = PREVIOUS + "-tfx"
 pytestmark = pytest.mark.skipif(not shutil.which("bash") or os.name != "posix", reason="Requires POSIX shell tools")
 
 
@@ -56,11 +57,13 @@ def install(tmp_path):
         return (
             text.replace("/data/", str(root / "data") + "/")
             .replace("/opt/victronenergy", str(opt))
+            .replace("/tmp/venus-data.tar.gz", str(root / "archive.tgz"))
             .replace("/proc/mounts", str(root / "mounts"))
             .replace(" /service/", " " + str(root / "service") + "/")
             .replace('Path("/service")', f'Path("{root}/service")')
         )
 
+    write(package / "install.sh", redirect((DRIVER / "install.sh").read_text()))
     write(package / "functions.sh", redirect((DRIVER / "functions.sh").read_text()))
     menu = (DRIVER / "install.sh").read_text().split('[[ -n "$version" ]] || exit 1')[0]
     write(root / "menu", redirect(menu) + "\nexit 99\n")
@@ -107,12 +110,13 @@ class Interface:
 """,
     )
 
-    def run(version="v3.90~19", fail=False, cli=False):
+    def run(version="v3.90~19", fail=False, cli=False, local=None):
         write(opt / "version", version + "\n")
         with tarfile.open(root / "archive.tgz", "w:gz") as archive:
-            archive.add(package, arcname=package.parent.name + "/" + package.name)
+            archive.add(package, arcname=package.name if local else package.parent.name + "/" + package.name)
         env = dict(os.environ, ROOT=str(root), PATH=str(root / "bin") + os.pathsep + os.environ["PATH"], PYTHONPATH=str(root / "bin"))
-        result = subprocess.run(["bash", "menu"] + (["--tfx"] if cli else []), cwd=root, env=env, text=True, input="7\ny\n", capture_output=True, timeout=25)
+        args = [local, str(root / "usb.ini")] if local else (["--tfx"] if cli else [])
+        result = subprocess.run(["bash", "menu"] + args, cwd=root, env=env, text=True, input="7\ny\n", capture_output=True, timeout=25)
         assert (result.returncode != 0) == fail, result.stdout + result.stderr
         assert not (root / "unexpected").exists()
         assert (root / "data/node-red/flows.json").read_text() == "[]"
@@ -126,6 +130,11 @@ class Interface:
 def test_first_install(tmp_path, install, version):
     run, _, _ = install
     run(version, cli=version == "v3.80")
+    assert not (tmp_path / PREVIOUS).exists()
+    (saved,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??")
+    assert (saved / "overlay-fs.conf").read_text() == "# mock"
+    assert f"/{APP}/start-serialbattery.sh" in (tmp_path / "opt/victronenergy/service-templates/dbus-serialbattery/run").read_text()
+    assert f"/{APP}/dbus-serialbattery.py" in (tmp_path / APP / "start-serialbattery.sh").read_text()
     plugin = tmp_path / PLUGIN
     assert plugin.read_bytes() == (DRIVER / RESOURCE).read_bytes()
     assert plugin.stat().st_mode & 0o777 == 0o644
@@ -230,8 +239,103 @@ def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, re
     sequence = ["ttyUSB0", "ttyUSB1"]
     assert (tmp_path / "restarted").read_text().splitlines() == sequence + (sequence[::-1] if restart_fails else [])
     assert previous.read_text() == "prior backup"
-    (backup,) = (tmp_path / "data").glob("tfx-backup-*/dbus-serialbattery/utils.py")
+    (backup,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??*/utils.py")
     assert backup.read_text() == "# old\n"
     assert (app / "utils.py").read_text() == (backup if restart_fails else package / "utils.py").read_text()
     assert (app / "local.txt").read_text() == "local"
     assert (app / "custom-gui-install.sh").read_text() == "# local helper"
+
+
+@pytest.mark.parametrize("fault", ["none", "second", "linked", "conflict", "unknown"])
+def test_move_existing_tfx(tmp_path, install, fault):
+    run, _, shim = install
+    shim("date", "echo 2026-12-21")
+    run()
+    old, new = tmp_path / PREVIOUS, tmp_path / APP
+    new.rename(old)
+    backup = tmp_path / (APP + ".2026-12-21.2")
+    write(old / "utils.py", "# previous\n")
+    write(old / "config.ini", "[DEFAULT]\nBMS_TYPE = Daly\n")
+    write(old / "local.txt", "retained")
+    for name in [
+        "start-serialbattery.sh",
+        "service/run",
+        "enable.sh",
+        "disable.sh",
+        "uninstall.sh",
+        "functions.sh",
+        "custom-gui-install.sh",
+        "custom-gui-uninstall.sh",
+    ]:
+        data = (DRIVER / name).read_text().replace("/" + APP, str(old))
+        write(old / name, data)
+    conf = old / "config.ini"
+    inode = conf.stat().st_ino
+    plugin = tmp_path / PLUGIN
+    write(plugin, "my plugin")
+    boot = tmp_path / "data/rc.local"
+    write(boot, f"bash {old}/enable.sh --boot > {old}/startup.log 2>&1\n# {old}.2026-12-19\n")
+    template = tmp_path / "opt/victronenergy/service-templates/dbus-serialbattery/run"
+    launchers = [template]
+    for port in ("ttyUSB0", "ttyUSB1"):
+        actual = tmp_path / "var/volatile/services" / f"dbus-serialbattery.{port}"
+        actual.mkdir(parents=True)
+        link = tmp_path / "service" / actual.name
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(actual, target_is_directory=True)
+        launchers.append(link / "run")
+    for path in launchers:
+        write(path, (old / "service/run").read_text())
+        path.chmod(0o755)
+    if fault == "second":
+        write(tmp_path / "fail-once", "")
+    elif fault == "linked":
+        launchers[-1].unlink()
+        launchers[-1].symlink_to(template)
+    elif fault == "conflict":
+        write(new / "keep", "preserved")
+    elif fault == "unknown":
+        write(old / "install.sh", "unrecognized installer")
+    run(fail=fault != "none")
+    active = new if fault == "none" else old
+    assert old.exists() == (active == old)
+    assert (active / "config.ini").stat().st_ino == inode
+    assert (active / "local.txt").read_text() == "retained"
+    assert plugin.read_text() == "my plugin"
+    assert boot.read_text() == f"bash {active}/enable.sh --boot > {active}/startup.log 2>&1\n# {old}.2026-12-19\n"
+    assert f"{active}/dbus-serialbattery.py" in (active / "start-serialbattery.sh").read_text()
+    for path in [*launchers, active / "service/run"]:
+        assert f"{active}/start-serialbattery.sh" in path.read_text()
+    assert all(path.stat().st_mode & 0o111 for path in launchers)
+    if fault in ("none", "second"):
+        assert (backup / "utils.py").read_text() == "# previous\n"
+        assert (backup / "config.ini").read_bytes() == (active / "config.ini").read_bytes()
+        assert str(old) in (backup / ".tfx-paths/rc.local").read_text()
+        assert len(list((backup / ".tfx-paths").glob("*.run"))) == 3
+    else:
+        assert not (tmp_path / "restarted").exists()
+    if fault == "none":
+        run(cli=True)
+        assert (tmp_path / (APP + ".2026-12-21.3/config.ini")).is_file()
+        assert (backup / "utils.py").read_text() == "# previous\n"
+    elif fault == "conflict":
+        assert (new / "keep").read_text() == "preserved"
+    else:
+        assert not new.exists()
+        assert (old / "utils.py").read_text() == "# previous\n"
+
+
+def test_local_tfx_archive(tmp_path, install):
+    run, _, shim = install
+    shim("curl", "exit 1")
+    write(tmp_path / "usb.ini", "[DEFAULT]\nBMS_TYPE = Daly\n")
+    run(local="--tfx-local")
+    active = tmp_path / APP / "config.ini"
+    assert active.read_bytes() == (tmp_path / "usb.ini").read_bytes()
+    (tmp_path / "service/dbus-serialbattery.ttyUSB0").mkdir(parents=True)
+    write(tmp_path / "usb.ini", "do not import on update")
+    run(local="--local")
+    assert active.read_text() == "[DEFAULT]\nBMS_TYPE = Daly\n"
+    (backup,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.*/config.ini")
+    assert backup.read_bytes() == active.read_bytes()
+    assert not (tmp_path / PREVIOUS).exists()

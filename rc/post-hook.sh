@@ -9,49 +9,23 @@ source "$(dirname $0)/functions.sh"
 
 
 
-# search for venus-data.tar.gz in USB root and copy it, if found
+# Use the same dated backups and update procedure as menu 7.
 for dir in /media/*; do
-    if [ -f "$dir/venus-data.tar.gz" ]; then
-        cp -f "$dir/venus-data.tar.gz" "/tmp/venus-data.tar.gz"
+    if [[ -f "$dir/venus-data.tar.gz" ]]; then
+        cp -f "$dir/venus-data.tar.gz" /tmp/venus-data.tar.gz || exit 1
+        config=
+        if [[ ! -e /data/apps/dbus-serialbattery-tfx && ! -e /data/apps/dbus-serialbattery && -f "$dir/config.ini" ]]; then
+            config="$dir/config.ini"
+        fi
+        bash /data/dbus-serialbattery/install.sh --tfx-local "$config" >> "$dir/venus-data_install.log" 2>&1 || exit 1
+        if [[ -n "$config" ]]; then
+            mv "$config" "$dir/config_installed.ini" || exit 1
+        fi
+        mv "$dir/venus-data.tar.gz" "$dir/venus-data_installed.tar.gz" || exit 1
+        rm -rf /data/dbus-serialbattery
         break
     fi
 done
-
-
-
-# launch install script
-if [ -f "/data/dbus-serialbattery/install.sh" ]; then
-    # backup config.ini
-    bash /data/dbus-serialbattery/install.sh --local >> "$dir/venus-data_install.log" 2>&1
-    # remove temporary folder
-    rm -rf "/data/dbus-serialbattery"
-else
-    echo "$(date +%Y-%m-%d\ %H:%M:%S) ERROR: install script not found!" >> "$dir/venus-data_install.log" 2>&1
-    exit 1
-fi
-
-
-
-# search for config.ini in USB root and copy it, if found
-for dir in /media/*; do
-    if [ -f "$dir/config.ini" ]; then
-        echo "$(date +%Y-%m-%d\ %H:%M:%S) INFO: Found config.ini on USB root!" >> "$dir/venus-data_install.log" 2>&1
-        cp -f "$dir/config.ini" "/data/apps/dbus-serialbattery/config.ini"
-        mv "$dir/config.ini" "$dir/config_installed.ini"
-    fi
-done
-
-
-
-# rename the venus-data.tar.gz else the data is overwritten, if the USB is not removed
-for dir in /media/*; do
-    if [ -f "$dir/venus-data.tar.gz" ]; then
-        echo "$(date +%Y-%m-%d\ %H:%M:%S) INFO: Renaming venus-data.tar.gz to venus-data_installed.tar.gz to prevent looping" >> "$dir/venus-data_install.log" 2>&1
-        mv "$dir/venus-data.tar.gz" "$dir/venus-data_installed.tar.gz"
-    fi
-done
-
-
 
 # Show notification to user
 # Install finish!

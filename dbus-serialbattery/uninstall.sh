@@ -4,21 +4,21 @@
 #set -x
 
 # disable driver
-bash /data/apps/dbus-serialbattery/disable.sh || exit 1
+bash /data/apps/dbus-serialbattery-tfx/disable.sh || exit 1
 
 
 
-read -r -p "Do you want to delete the install and configuration files in \"/data/apps/dbus-serialbattery\" and also the logs? If unsure, just press enter. [y/N] " response
+read -r -p "Do you want to delete the install and configuration files in \"/data/apps/dbus-serialbattery-tfx\" and also the logs? If unsure, just press enter. [y/N] " response
 echo
 response=${response,,} # tolower
 if [[ $response =~ ^([yY][eE][sS]|[yY])$ ]]; then
     # remove dbus-serialbattery folder
-    rm -rf /data/apps/dbus-serialbattery
+    rm -rf /data/apps/dbus-serialbattery-tfx
 
     # remove logs
     rm -rf /var/log/dbus-serialbattery.*
 
-    echo "The folder \"/data/apps/dbus-serialbattery\" and the logs were removed."
+    echo "The folder \"/data/apps/dbus-serialbattery-tfx\" and the logs were removed."
     echo
 fi
 

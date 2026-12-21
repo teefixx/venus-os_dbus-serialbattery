@@ -36,7 +36,7 @@ function versionStringToNumber ()
 function checkOverlay ()
 {
     if [ ! -d "/data/apps/overlay-fs" ]; then
-        echo "ERROR: The overlay-fs app does not exist! Please run \"bash /data/apps/dbus-serialbattery/ext/venus-os_overlay-fs/install.sh\" once."
+        echo "ERROR: The overlay-fs app does not exist! Please run \"bash /data/apps/dbus-serialbattery-tfx/ext/venus-os_overlay-fs/install.sh\" once."
         exit 1
     fi
 
@@ -53,7 +53,7 @@ function checkOverlay ()
 function removeOverlay ()
 {
     if [ ! -d "/data/apps/overlay-fs" ]; then
-        echo "ERROR: The overlay-fs app does not exist! Please run \"bash /data/apps/dbus-serialbattery/ext/venus-os_overlay-fs/install.sh\" once."
+        echo "ERROR: The overlay-fs app does not exist! Please run \"bash /data/apps/dbus-serialbattery-tfx/ext/venus-os_overlay-fs/install.sh\" once."
         exit 1
     fi
 

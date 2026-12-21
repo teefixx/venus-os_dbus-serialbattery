@@ -1,7 +1,7 @@
 #!/bin/bash
 # TFX serial-only activation for manual use and existing Venus OS boot hooks.
 set -e
-app=/data/apps/dbus-serialbattery
+app=/data/apps/dbus-serialbattery-tfx
 source "$app/functions.sh"
 templates=/opt/victronenergy/service-templates
 if (( $(versionStringToNumber "$(head -n 1 /opt/victronenergy/version)") < $(versionStringToNumber v2.90) )); then

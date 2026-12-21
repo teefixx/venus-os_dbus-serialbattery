@@ -11,7 +11,7 @@ PORT_NAME="${SVC_DIR##*/dbus-serialbattery.}"
 
 # Start the main process
 exec 2>&1
-exec bash /data/apps/dbus-serialbattery/start-serialbattery.sh "$PORT_NAME" &
+exec bash /data/apps/dbus-serialbattery-tfx/start-serialbattery.sh "$PORT_NAME" &
 
 # Capture the PID of the child process
 PID=$!

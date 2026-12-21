@@ -96,6 +96,25 @@ staged.chmod(0o644)
 TFX_GUI
 }
 
+TFX_APP=/data/apps/dbus-serialbattery-tfx
+TFX_PREVIOUS=/data/apps/dbus-serialbattery
+
+# Reserve a private, dated sibling without reusing a previous backup.
+tfx_backup_dir() {
+    local base path n=1
+    base="$TFX_APP.$(date +%Y-%m-%d)" || return 1
+    path=$base
+    while ! mkdir -m 700 "$path" 2>/dev/null; do
+        if [[ ! -e "$path" && ! -L "$path" ]]; then
+            echo "Cannot create backup directory $path" >&2
+            return 1
+        fi
+        n=$((n + 1))
+        path="$base.$n"
+    done
+    echo "$path"
+}
+
 # The bundled overlay helper handles the serial template at early boot.
 
 tfx_first_install() (
@@ -106,7 +125,7 @@ tfx_first_install() (
     local conf=/data/conf/serial-starter.d/dbus-serialbattery.conf
     local overlay=/data/apps/overlay-fs
     local item
-    for item in "$app" "$template" "$conf" /service/dbus-serialbattery.* /data/apps/dbus-serialbattery_config.ini.backup; do
+    for item in "$app" "$TFX_PREVIOUS" "$template" "$conf" /service/dbus-serialbattery.* /data/apps/dbus-serialbattery_config.ini.backup; do
         if [[ -e "$item" || -L "$item" ]]; then
             echo "Existing SerialBattery files or services found: $item. Check before installing." >&2
             exit 1
@@ -151,7 +170,7 @@ tfx_first_install() (
     fi
     # Save pre-existing boot/overlay settings before invoking the shared helper.
     local saved
-    saved=$(mktemp -d /data/tfx-setup-XXXXXX)
+    saved=$(tfx_backup_dir)
     echo "First installation settings backup: $saved"
     for item in /data/rcS.local "$overlay/overlay-fs.conf"; do
         if [[ -f "$item" ]]; then cp -p "$item" "$saved/"; fi
@@ -227,16 +246,23 @@ tfx_first_install() (
 install_tfx() (
     set -e
     umask 077
-    local app=/data/apps/dbus-serialbattery
+    local app=$TFX_APP
     local work source backup
     local url=https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom
     local first=0
-    if [[ -L "$app" || -e /data/etc/dbus-serialbattery || -e /opt/victronenergy/dbus-serialbattery ]]; then
+    if [[ -L "$app" || -L "$TFX_PREVIOUS" || -e /data/etc/dbus-serialbattery || -e /opt/victronenergy/dbus-serialbattery ]]; then
         echo "Check legacy or linked installations first." >&2
         exit 1
+    elif [[ -e "$TFX_PREVIOUS" ]]; then
+        if [[ -e "$app" ]] || ! grep -qs "^install_tfx()" "$TFX_PREVIOUS/install.sh"; then
+            echo "Conflicting installations or unrecognized previous driver. No changes made." >&2
+            exit 1
+        fi
+        app=$TFX_PREVIOUS
     elif [[ ! -e "$app" ]]; then
         first=1
-    elif [[ ! -f "$app/config.ini" ]]; then
+    fi
+    if (( ! first )) && [[ ! -f "$app/config.ini" || -L "$app/config.ini" ]]; then
         echo "Incomplete installation. Restore config.ini before updating." >&2
         exit 1
     fi
@@ -247,15 +273,23 @@ install_tfx() (
     command -v svc >/dev/null
     work=$(mktemp -d /data/apps/.tfx-install.XXXXXX)
     trap 'rm -rf "$work"' EXIT
-    echo "Downloading teefixx/tfx-custom..."
-    curl -fSL --retry 2 --connect-timeout 20 --max-time 180 "$url" -o "$work/tfx.tar.gz"
-    tar -xzf "$work/tfx.tar.gz" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
-    source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
+    if [[ -n "${1:-}" ]]; then
+        tar -xzf "$1" -C "$work" dbus-serialbattery
+        source="$work/dbus-serialbattery"
+    else
+        echo "Downloading teefixx/tfx-custom..."
+        curl -fSL --retry 2 --connect-timeout 20 --max-time 180 "$url" -o "$work/tfx.tar.gz"
+        tar -xzf "$work/tfx.tar.gz" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
+        source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
+    fi
+    grep -Fxq "TFX_APP=$TFX_APP" "$source/install.sh" || { echo "Incompatible TFX package." >&2; exit 1; }
     for script in install enable disable restart uninstall custom-gui-install custom-gui-uninstall; do
         bash -n "$source/$script.sh"
     done
     grep -q "^install_tfx()" "$source/install.sh"
-    if (( first )); then
+    if (( first )) && [[ -n "${2:-}" ]]; then
+        cp "$2" "$source/config.ini"
+    elif (( first )); then
         printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$source/config.ini"
     else
         cp "$app/config.ini" "$source/config.ini"
@@ -274,14 +308,16 @@ if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
         echo "Not enough space for the backup and update." >&2
         exit 1
     fi
-    backup=$(mktemp -d "/data/tfx-backup-$(date +%Y%m%d-%H%M%S)-XXXXXX")
-    cp -a "$app" "$backup/"
-    diff -qr "$app" "$backup/dbus-serialbattery"
-    echo "Verified backup: $backup/dbus-serialbattery"
-    python3 -B - "$app" "$source" "$backup/dbus-serialbattery" <<'TFX_UPDATE'
+    backup=$(tfx_backup_dir)
+    cp -a "$app/." "$backup/"
+    chmod 700 "$backup"
+    diff -qr "$app" "$backup"
+    echo "Verified backup: $backup"
+    python3 -B - "$app" "$source" "$backup" "$TFX_APP" <<'TFX_UPDATE'
 import fcntl
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -289,7 +325,8 @@ import tempfile
 import time
 import dbus
 
-app, source, backup = map(Path, sys.argv[1:])
+app, source, backup, target = map(Path, sys.argv[1:])
+original = app
 lock = os.open(app, os.O_RDONLY)
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 files = "bms/daly.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh utils.py".split()
@@ -360,13 +397,12 @@ def restart(service, diagnostics):
     raise RuntimeError("No healthy replacement service: " + service.name)
 
 
-def replace(root, name):
-    dest = app / name
+def replace(dest, contents):
+    meta = dest.stat()
     with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as handle:
         temp = Path(handle.name)
     try:
-        shutil.copyfile(root / name, temp)
-        meta = (backup / name).stat()
+        temp.write_bytes(contents)
         os.chown(temp, meta.st_uid, meta.st_gid)
         temp.chmod(meta.st_mode & 0o777)
         os.replace(temp, dest)
@@ -375,21 +411,79 @@ def replace(root, name):
             temp.unlink()
 
 
+def relocated(path):
+    # Match an exact directory component, leaving dated siblings alone.
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit("Missing or linked startup file: " + str(path))
+    data = path.read_bytes()
+    old = re.escape(os.fsencode(original)) + rb"""(?=/|[\s'"]|$)"""
+    result = re.sub(old, lambda _: os.fsencode(target), data)
+    if path.name == "run" and os.fsencode(target / "start-serialbattery.sh") not in result:
+        raise SystemExit("Unrecognized service launcher: " + str(path))
+    if result != data:
+        subprocess.run(["bash", "-n"], input=result, check=True)
+    return result
+
+
+def prepare_move():
+    if target.exists() or target.is_symlink() or (app / "service").is_symlink():
+        raise SystemExit("Unexpected TFX target or linked service directory")
+    # Keep local helper edits. Only relocate references to this installation.
+    for name in ("enable.sh", "disable.sh", "functions.sh", "uninstall.sh", "custom-gui-install.sh",
+                 "custom-gui-uninstall.sh", "service/run", "start-serialbattery.sh"):
+        if (source / name).is_symlink() or not (source / name).is_file():
+            raise SystemExit("Missing or linked helper: " + name)
+        (source / name).write_bytes(relocated(app / name))
+        files.append(name)
+    saved = backup / ".tfx-paths"
+    saved.mkdir(mode=0o700)
+    external = {}
+    paths = [Path("/opt/victronenergy/service-templates/dbus-serialbattery/run")]
+    paths.extend(service / "run" for service in services)
+    boot = Path("/data/rc.local")
+    if boot.exists() or boot.is_symlink():
+        paths.append(boot)
+    for path in paths:
+        new = relocated(path)
+        if new == path.read_bytes():
+            continue
+        copy = saved / (path.parent.name + ".run" if path.name == "run" else path.name)
+        shutil.copy2(path, copy)
+        if copy.read_bytes() != path.read_bytes():
+            raise RuntimeError("Backup mismatch: " + str(path))
+        external[path] = (copy, new)
+    return external
+
+
 def verify(root, names):
     for name in names:
         if (app / name).read_bytes() != (root / name).read_bytes():
             raise RuntimeError("File mismatch: " + name)
 
 
+external = prepare_move() if app != target else {}
 verify(backup, files + ["config.ini"])
 verify(source, ["config.ini"])
 changed = []
 started = []
+rewritten = []
 try:
+    if app != target:
+        if target.exists() or target.is_symlink():
+            raise RuntimeError("TFX destination appeared during update")
+        app.rename(target)
+        app = target
     for name in files:
         if (app / name).read_bytes() != (source / name).read_bytes():
             changed.append(name)
-            replace(source, name)
+            replace(app / name, (source / name).read_bytes())
+    for path, (copy, new) in external.items():
+        if path.is_symlink() or path.read_bytes() != copy.read_bytes():
+            raise RuntimeError("Startup file changed during update: " + str(path))
+        replace(path, new)
+        rewritten.append(path)
+        if path.read_bytes() != new:
+            raise RuntimeError("Startup file mismatch: " + str(path))
     verify(source, files + ["config.ini"])
     for service in services:
         for other in services:
@@ -403,8 +497,13 @@ try:
     verify(source, files + ["config.ini"])
 except BaseException:
     print("Restoring driver files from", backup, flush=True)
+    for path in reversed(rewritten):
+        replace(path, external[path][0].read_bytes())
     for name in reversed(changed):
-        replace(backup, name)
+        replace(app / name, (backup / name).read_bytes())
+    if app != original:
+        app.rename(original)
+        app = original
     verify(backup, files)
     for service in reversed(started):
         restart(service, False)
@@ -435,7 +534,10 @@ if [ -z "$1" ]; then
 
     # show current installed version
     # driver >= v2.0.0
-    if [ -f "/data/apps/dbus-serialbattery/utils.py" ]; then
+    if [[ -f "$TFX_APP/utils.py" ]]; then
+        current_version=$(grep DRIVER_VERSION "$TFX_APP/utils.py" | awk -F'"' '{print $2}')
+        echo "** Currently installed TFX version: v$current_version **"
+    elif [ -f "/data/apps/dbus-serialbattery/utils.py" ]; then
         current_version=$(grep DRIVER_VERSION /data/apps/dbus-serialbattery/utils.py | awk -F'"' '{print $2}')
         echo
         echo "** Currently installed version: v$current_version **"
@@ -485,7 +587,9 @@ if [ -z "$1" ]; then
                 break
                 ;;
             "TFX - teefixx/tfx-custom (automatic install or update)")
-                if [[ -e /data/apps/dbus-serialbattery ]]; then
+                if [[ -e "$TFX_PREVIOUS" ]]; then
+                    echo "Back up and move the existing TFX driver to $TFX_APP, then restart Daly services sequentially."
+                elif [[ -e "$TFX_APP" ]]; then
                     echo "Back up, update and restart Daly services one at a time."
                 else
                     echo "First install with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check battery limits before connecting."
@@ -533,6 +637,10 @@ elif [ "$1" = "--beta" ]; then
 elif [ "$1" = "--nightly" ]; then
     version="nightly"
 
+elif [ "$1" = "--tfx-local" ]; then
+    install_tfx /tmp/venus-data.tar.gz "${2:-}"
+    exit $?
+
 elif [ "$1" = "--local" ]; then
     version="local"
 
@@ -540,6 +648,7 @@ else
     echo
     echo "No valid command line argument given. Possible arguments are:"
     echo "  --tfx      Install teefixx/tfx-custom"
+    echo "  --tfx-local Install a TFX release from /tmp/venus-data.tar.gz"
     echo "  --stable   Install the latest stable release from mr-manuel's repo"
     echo "  --beta     Install the latest beta release from mr-manuel's repo"
     echo "  --nightly  Install the latest nightly build from mr-manuel's repo"
@@ -550,9 +659,19 @@ fi
 
 
 
+if [[ "$version" == local && -f /tmp/venus-data.tar.gz ]]; then
+    if tar -xzOf /tmp/venus-data.tar.gz dbus-serialbattery/install.sh 2>/dev/null | grep -q '^install_tfx()'; then
+        install_tfx /tmp/venus-data.tar.gz "${2:-}"
+        exit $?
+    fi
+fi
 if [[ "$version" == tfx ]]; then
     install_tfx
     exit $?
+fi
+if [[ -e "$TFX_APP" || -L "$TFX_APP" ]]; then
+    echo "TFX is installed at $TFX_APP. Use option 7 to avoid conflicting serial services." >&2
+    exit 1
 fi
 [[ -n "$version" ]] || exit 1
 check_upstream_space
