@@ -54,3 +54,7 @@ All 83 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passe
 ## Dedicated TFX directory 37c25bb3df0947de36c0a9f151ebb3cda38fb30c
 
 All 89 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passed. The tests used temporary paths and simulated D-Bus and supervisor services. Coverage included new setup, the directory move with two services, boot entries and launcher copies, same-day backup numbering, another in-place update, rollback on the second restart, conflicting directories, linked launchers and an unknown previous driver. The local archive test exercised --tfx-local and --local with a simulated initial configuration and a protected existing configuration. Physical USB boot, firmware restart and production installation were not tested.
+
+## Independent setup 3aa8d1c6bffe79f8c84e8f51025a7a8a24a4f052
+
+All 91 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passed. Isolated menu and local archive tests verified that the former directory and its files retained their contents, inodes and modification times during installation and update. The new configuration and dated backup contained no imported settings or private modules. Other cases covered conflicting boot entries, services and templates, a linked destination, a foreign launcher during update, two-service rollback and GUI preservation. No production installation or hardware tests were performed.
