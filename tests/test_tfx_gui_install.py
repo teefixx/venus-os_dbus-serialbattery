@@ -11,7 +11,7 @@ import pytest
 
 DRIVER = Path(__file__).resolve().parents[1] / "dbus-serialbattery"
 RESOURCE = "qml/plugin/v3.80_21.json"
-PLUGIN = "data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json"
+PLUGIN = "data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json"
 PREVIOUS = "data/apps/dbus-serialbattery"
 APP = "data/apps/dbus-serialbattery-tfx"
 pytestmark = pytest.mark.skipif(not shutil.which("bash") or os.name != "posix", reason="Requires POSIX shell tools")
@@ -482,8 +482,11 @@ def test_gui_resource_matches_flashmq_and_has_no_balancer():
     import zlib
 
     plugin = json.loads((DRIVER / RESOURCE).read_text())
+    import re
+
     name = plugin["name"]
-    assert name == "dbus-serialbattery"
+    assert re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name)
+    assert name == "dbus_serialbattery"
     assert PLUGIN == f"data/apps/enabled/{name}/gui-v2/{name}.json"
     blob = base64.b64decode(plugin["resource"], validate=True)
     assert name.encode("utf-16-be") in blob
@@ -824,21 +827,21 @@ def previous_gui():
     encoded = json.loads(text)["resource"]
     data = bytearray(base64.b64decode(encoded))
     names = int.from_bytes(data[16:20], "big")
-    assert data[names : names + 6] == bytes.fromhex("001201bd55d9")
-    data[names : names + 42] = bytes.fromhex("001201bd6159") + "dbus_serialbattery".encode("utf-16-be")
+    assert data[names : names + 6] == bytes.fromhex("001201bd6159")
+    data[names : names + 42] = bytes.fromhex("001201bd55d9") + "dbus-serialbattery".encode("utf-16-be")
     return (
         text.replace(encoded, base64.b64encode(data).decode())
-        .replace('"name": "dbus-serialbattery"', '"name": "dbus_serialbattery"')
-        .replace("qrc:/dbus-serialbattery/", "qrc:/dbus_serialbattery/")
+        .replace('"name": "dbus_serialbattery"', '"name": "dbus-serialbattery"')
+        .replace("qrc:/dbus_serialbattery/", "qrc:/dbus-serialbattery/")
     )
 
 
 @pytest.mark.parametrize("case", ["empty_dir", "missing_dir", "conflict", "custom", "link", "rollback"])
-def test_original_gui_layout_update(tmp_path, install, case):
+def test_invalid_hyphenated_gui_update(tmp_path, install, case):
     run, package, _ = install
     run()
     add_service(tmp_path)
-    old = tmp_path / "data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json"
+    old = tmp_path / "data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json"
     new = tmp_path / PLUGIN
     embedded = tmp_path / APP / RESOURCE
     original = previous_gui()
