@@ -46,3 +46,7 @@ An additional isolated v3.90~19 check used the full staged package and driver co
 All 83 tests in the reduced suite passed on Python 3.14. The previous 150 included 70 tests for retired drivers. Three new cases cover the package contents, successful migration with modified and linked files, and preservation of old files on restart failure. Shell syntax, Black and Flake8 checks passed on the changed scripts and Python files.
 
 A separate isolated migration used the complete ed5b7b6 driver, the reduced package, platform stubs and two simulated services. Both restarts passed in order. The first run removed 374 known files (62.73 MiB) and kept the verified backup. A second run removed zero files. A clean install using the full reduced package also passed. No live Venus OS update, hardware communication or CPU and RAM measurement was performed for this revision.
+
+## Routine installer ea37af5c4e163115823039ee627e3b0ff16f59aa
+
+All 83 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passed for the changed installer and test module. The isolated tests exercise new installations and updates with no migration file, including GUI registration on first installation and preservation of existing settings, GUI files and Node-RED flows. Two simulated Daly services restarted in sequence. An injected failure on the second restart restored the changed driver file and restarted services in reverse order. The previous backup and local files survived both scenarios. This installer revision was tested offline only.

@@ -4,7 +4,7 @@ Menu 7 and `--tfx` detect whether the driver exists. No prior SerialBattery inst
 
 ## Run the current installer
 
-**Download the current installer for the first migration.** Older local scripts may run enable.sh or require retired Standalone and JK files. Use a root shell with Bash, Python 3, dbus-python, svc, curl, tar and enough space for staging and a full backup on /data (allow 16 MiB plus the size of the installed driver for option 7).
+**Download the current installer before running menu 7.** An older local copy may require a retired migration file and stop during package validation. Use a root shell with Bash, Python 3, dbus-python, svc, curl, tar and enough space for staging and a full backup on /data (allow 16 MiB plus the size of the installed driver for option 7).
 
 ```bash
 installer=$(mktemp /tmp/install-tfx.XXXXXX) &&
@@ -34,9 +34,7 @@ An update requires at least one healthy serial Daly ttyUSB service with individu
 
 The installer downloads the latest tfx-custom branch. It checks the staged driver with a private copy of config.ini, copies the existing directory to /data/tfx-backup-*/dbus-serialbattery and compares the backup before replacing files. Record the printed backup path. Retain enough space for each subsequent backup.
 
-The in-place update covers bms/daly.py, config.default.ini, dbus-serialbattery.py, dbushelper.py, utils.py and install.sh. The installer also upgrades known stock copies of enable.sh, disable.sh, restart.sh, uninstall.sh and the two manual GUI helper scripts using their pre-migration checksums. These helpers are not executed during the update.
-
-After all health checks succeed, the installer removes obsolete package files listed in tfx-legacy.sha256 only if the live file and its backup both match the known content. The inventory is used from the staged package. Empty directories are removed. Changed files, unknown files, symlinks and existing QML are preserved. Legacy web packages are retained if required by a non-standard activation or GUI installation helper. The installer reports the actual cleanup total. Backups stay outside the active driver, so first migration needs space for a full copy of the old tree. Retain the printed backup path.
+The in-place update covers bms/daly.py, config.default.ini, dbus-serialbattery.py, dbushelper.py, utils.py and install.sh. All other files stay in place, including local scripts and previous backups. The update does not search for or delete obsolete files.
 
 Updates never register, repair, replace or remove the plugin, even if it is absent or disabled. The live config.ini, QML, GUI plugins, Node-RED and detection cache are left in place. No enable.sh, overlay setup or GUI installation runs. Review the list before merging upstream dependencies outside this set.
 
@@ -44,4 +42,4 @@ Each restart waits up to 120 seconds for a new D-Bus owner, the original device 
 
 ## Recovery
 
-On a handled update failure the installer restores replaced files and attempts to restart affected services in reverse order. If recovery is interrupted or a service remains offline, keep the verified backup, inspect the service logs and restore the replaced files from the printed backup directory. To revert to a multi-driver package after successful migration, also restore its removed modules and dependencies before restarting. Preserve permissions and restart one affected service at a time, checking communication before continuing. Power loss or an unresponsive service can require manual recovery. The installer does not change Node-RED flows, but a service interruption can trigger existing automation.
+On a handled update failure the installer restores replaced files and attempts to restart affected services in reverse order. If recovery is interrupted or a service remains offline, keep the verified backup, inspect the service logs and restore the replaced files from the printed backup directory. Preserve permissions and restart one affected service at a time, checking communication before continuing. Power loss or an unresponsive service can require manual recovery. The installer does not change Node-RED flows, but a service interruption can trigger existing automation.

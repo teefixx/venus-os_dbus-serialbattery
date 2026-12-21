@@ -1,6 +1,6 @@
 # TFX SerialBattery for Venus OS
 
-This branch supports serial Daly BMS devices at 9600 baud. Use [the TFX installer](INSTALL_TFX.md) and select option 7. The first update from a multi-driver package requires a freshly downloaded installer. The old local installer expects files that have been retired.
+This branch supports serial Daly BMS devices at 9600 baud. Download [the current installer](INSTALL_TFX.md) and select option 7 for both first installation and updates.
 
 See [TFX changes](TFX_CHANGES.md) and [test results](TEST_RESULTS.md). The following history and upstream documentation describe the original project. Multi-protocol functionality is available on the upstream reference branch.
 
