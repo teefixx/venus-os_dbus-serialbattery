@@ -141,7 +141,7 @@ def script(path, content):
 
 if (old.exists() or old.is_symlink() or launcher.count(target) != 1
         or not matches(template, {"run", "log"}) or not matches(template / "log", {"run"})
-        or not script(template / "run", expected)
+        or not (script(template / "run", expected) or script(template / "run", launcher))
         or not script(template / "log/run", (service / "log/run").read_bytes())):
     raise SystemExit(f"Conflicting SerialBattery service template at {template}. Preserving existing files.")
 TFX_TEMPLATE
@@ -156,6 +156,47 @@ tfx_replace_launcher() (
     cp -p "$2" "$tmp" && cmp "$2" "$tmp" && mv -f "$tmp" "$1/run"
 )
 
+# Keep supervise sockets, FIFOs and Venus service links intact.
+tfx_runtime_inventory() {
+    python3 -B - "$1" "$TFX_APP" <<'TFX_RUNTIME'
+import hashlib
+import os
+from pathlib import Path
+import re
+import sys
+
+service, app = map(Path, sys.argv[1:])
+old = Path("/data/apps/dbus-serialbattery")
+launcher = (service / "run").read_bytes()
+target = bytes(app / "start-serialbattery.sh")
+legacy = launcher.replace(target, bytes(old / "start-serialbattery.sh"))
+logger = (service / "log/run").read_bytes()
+volatile = Path("/var/volatile/services")
+for entry in sorted(Path("/service").glob("dbus-serialbattery.*")):
+    folder = entry.resolve()
+    run = folder / "run"
+    log = folder / "log/run"
+    if (not re.fullmatch(r"dbus-serialbattery[.]tty(?:USB|ACM|AMA|S)[0-9]+", entry.name)
+            or (entry.is_symlink() and folder != volatile.resolve() / entry.name)
+            or old.exists() or old.is_symlink() or launcher.count(target) != 1
+            or log.parent.is_symlink()
+            or any(f.is_symlink() or not f.is_file() or not os.access(f, os.X_OK) for f in (run, log))
+            or run.read_bytes() not in (launcher, legacy) or log.read_bytes() != logger):
+        raise SystemExit(f"Unrecognized SerialBattery service at {entry}. Preserving files.")
+    print(folder, folder.stat().st_ino, hashlib.sha256(run.read_bytes()).hexdigest(), sep="\t")
+TFX_RUNTIME
+}
+
+tfx_service_state() {
+    local status
+    status=$(svstat "$1") || return 1
+    case "${status#*: }" in
+        up\ *) echo up ;;
+        down\ *) echo down ;;
+        *) echo "Unknown service status: $status" >&2; return 1 ;;
+    esac
+}
+
 # The bundled overlay helper handles the serial template at early boot.
 
 tfx_first_install() (
@@ -166,7 +207,7 @@ tfx_first_install() (
     local conf=/data/conf/serial-starter.d/dbus-serialbattery.conf
     local overlay=/data/apps/overlay-fs
     local item
-    for item in "$app" "$conf" /service/dbus-serialbattery.*; do
+    for item in "$app" "$conf"; do
         if [[ -e "$item" || -L "$item" ]]; then
             echo "Existing SerialBattery files or services found: $item. Check before installing." >&2
             exit 1
@@ -216,6 +257,7 @@ tfx_first_install() (
     if [[ -e "$template" || -L "$template" ]]; then
         tfx_check_orphan_template "$template" "$source/service"
     fi
+    tfx_runtime_inventory "$source/service" > "$work/runtime"
     # Save pre-existing boot/overlay settings before invoking the shared helper.
     local saved
     saved=$(tfx_backup_dir)
@@ -248,12 +290,27 @@ tfx_first_install() (
         echo "Verified and backed up orphaned SerialBattery template in $saved/service-template"
         orphan=1
     fi
-    for item in "$app" "$conf" /service/dbus-serialbattery.*; do
+    for item in "$app" "$conf"; do
         if [[ -e "$item" || -L "$item" ]]; then
             echo "SerialBattery registration appeared during setup: $item. Stopping." >&2
             exit 1
         fi
     done
+    local dir inode digest state n
+    local -a existing=() running=() changed=()
+    tfx_runtime_inventory "$source/service" > "$work/recheck"
+    cmp "$work/runtime" "$work/recheck"
+    while IFS=$'\t' read -r dir inode digest; do
+        item="$saved/services/${dir##*/}"
+        mkdir -p "$item/log"
+        cp -p "$dir/run" "$item/run"
+        cp -p "$dir/log/run" "$item/log/run"
+        cmp "$item/run" "$dir/run"
+        cmp "$item/log/run" "$dir/log/run"
+        state=$(tfx_service_state "$dir")
+        echo "$state" > "$item/state"
+        existing+=("$dir")
+    done < "$work/runtime"
     mkdir -p "$(dirname "$conf")"
     chmod 755 "$source" "$source"/*.sh "$source"/*.py "$source/service" "$source/service/log" "$source/service/run" "$source/service/log/run"
     printf '%s\n' 'service   sbattery    dbus-serialbattery' \
@@ -264,6 +321,15 @@ tfx_first_install() (
     local -a made_dirs=()
     cleanup_first() {
         local dir
+        for dir in "${changed[@]}"; do
+            if [[ -L "$dir" || -L "$dir/run" ]] || ! cmp -s "$app/service/run" "$dir/run" ||
+                ! tfx_replace_launcher "$dir" "$saved/services/${dir##*/}/run"; then
+                echo "Check $dir/run against backup in $saved/services." >&2
+            fi
+        done
+        for dir in "${running[@]}"; do
+            cmp -s "$dir/run" "$saved/services/${dir##*/}/run" && svc -u "$dir" || echo "Check $dir manually." >&2
+        done
         if [[ "$gui_mode" == install && "$plugin" -ef "$work/plugin.json" ]]; then
             rm -f "$plugin"
         fi
@@ -304,6 +370,27 @@ tfx_first_install() (
     if [[ "$gui_mode" != unsupported ]]; then
         cmp "$app/qml/plugin/v3.80_21.json" "$plugin"
     fi
+    tfx_runtime_inventory "$app/service" > "$work/recheck"
+    cmp "$work/runtime" "$work/recheck"
+    for dir in "${existing[@]}"; do
+        item="$saved/services/${dir##*/}"
+        state=$(tfx_service_state "$dir")
+        if [[ "$state" == up ]]; then
+            running+=("$dir")
+            svc -d "$dir"
+            for ((n=0; n<15; n++)); do
+                state=$(tfx_service_state "$dir")
+                if [[ "$state" == down ]]; then break; fi
+                sleep 1
+            done
+            [[ "$state" == down ]] || { echo "Service still running: $dir" >&2; exit 1; }
+        fi
+        [[ ! -L "$dir" && ! -L "$dir/run" ]] || exit 1
+        cmp "$item/run" "$dir/run"
+        tfx_replace_launcher "$dir" "$app/service/run"
+        changed+=("$dir")
+        echo "Replaced ${dir##*/} launcher. Backup: $item"
+    done
     ln "$work/serial.conf" "$conf"
     trap - EXIT
     if [[ "$gui_mode" != unsupported ]]; then
@@ -605,7 +692,7 @@ if [ -z "$1" ]; then
                     echo "Back up, update and restart Daly services one at a time."
                 else
                     echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
-                    echo "This restarts shared serial-starter once and starts discovery immediately. Defaults: current sign +1, fallback 280 Ah."
+                    echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately. Defaults: current sign +1, fallback 280 Ah."
                 fi
                 echo "Daly readings with smoothed current, power, consumed Ah and cell spread. No calculated DVCC limits."
                 read -r -p "Continue with TFX? [y/N] " answer || exit 1

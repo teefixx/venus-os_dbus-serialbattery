@@ -63,6 +63,7 @@ def install(tmp_path):
             text.replace("/data/", str(root / "data") + "/")
             .replace("/opt/victronenergy", str(opt))
             .replace("/tmp/venus-data.tar.gz", str(root / "archive.tgz"))
+            .replace("/var/volatile/services", str(root / "var/volatile/services"))
             .replace("/proc/mounts", str(root / "mounts"))
             .replace(" /service/", " " + str(root / "service") + "/")
             .replace('Path("/service")', f'Path("{root}/service")')
@@ -519,3 +520,67 @@ def test_discovery_and_restart(tmp_path, install, mode):
         assert not log.exists()
     else:
         assert log.read_text().splitlines() == (["ttyUSB0", "ttyUSB1"] if mode == "normal" else ["ttyUSB0"])
+
+
+@pytest.mark.parametrize("fault", ["none", "late", "foreign", "link", "unknown", "badlog"])
+def test_replace_runtime_services(tmp_path, install, fault):
+    run, package, shim = install
+    services = tmp_path / "service"
+    services.mkdir()
+    first = tmp_path / "var/volatile/services/dbus-serialbattery.ttyUSB7"
+    second = services / "dbus-serialbattery.ttyUSB8"
+    if fault == "link":
+        first = tmp_path / "unrelated" / first.name
+    (services / first.name).symlink_to(first)
+    original = old_template(first, package)
+    old_template(second, package)
+    current = (package / "service/run").read_text()
+    write(second / "run", current)
+    write(first / "supervise/status", "private")
+    if fault == "foreign":
+        write(second / "run", "foreign")
+    if fault == "badlog":
+        write(second / "log/run", "foreign")
+    if fault == "late":
+        shim("ln", "exit 1")
+    before = [(d / "run").stat().st_ino for d in (first, second)]
+    shim(
+        "svstat",
+        (
+            """
+case "$1" in
+    *USB7) if [[ -e "$ROOT/stopped" ]]; then echo "down 1 seconds"; else echo "$1: up (pid 23) 3 seconds"; fi ;;
+    *USB8) echo "$1: down 3 seconds" ;;
+    *) if [[ -e "$ROOT/discovered" ]]; then echo "up (pid 2)"; else echo "up (pid 1)"; fi ;;
+esac
+"""
+            if fault != "unknown"
+            else "echo unsupervised"
+        ),
+    )
+    shim(
+        "svc",
+        """
+case "$1:$2" in
+    -d:*USB7) touch "$ROOT/stopped" ;;
+    -u:*USB7) touch "$ROOT/restored" ;;
+    -t:*/serial-starter) touch "$ROOT/discovered" ;;
+    *) touch "$ROOT/unexpected"; exit 1 ;;
+esac
+""",
+    )
+    run(fail=fault != "none")
+    assert (services / first.name).is_symlink()
+    assert (first / "supervise/status").read_text() == "private"
+    if fault not in ("late", "none"):
+        assert not (tmp_path / "stopped").exists()
+        assert before == [(d / "run").stat().st_ino for d in (first, second)]
+        return
+    (saved,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??")
+    assert (saved / "services" / first.name / "run").read_text() == original
+    assert (saved / "services" / second.name / "run").read_text() == current
+    assert (tmp_path / "stopped").exists()
+    assert (tmp_path / "restored").exists() == (fault == "late")
+    assert (tmp_path / "discovered").exists() == (fault == "none")
+    assert (first / "run").read_text() == (original if fault == "late" else current)
+    assert (second / "run").read_text() == current
