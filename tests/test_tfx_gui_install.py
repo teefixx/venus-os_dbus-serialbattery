@@ -189,6 +189,7 @@ def test_update_never_installs_or_replaces_gui(tmp_path, install, custom):
         write(app / "config.ini", "[DEFAULT]\nGUI_INSTALL_CUSTOMIZATIONS = False\n")
     write(app / "gui-v2/custom.qml", "local")
     write(app / "utils.py", "# old\n")
+    write(app / "battery.py", "# previous battery\n")
     write(package / RESOURCE, "invalid plugin must be ignored on updates")
     add_service(tmp_path)
 
@@ -237,6 +238,7 @@ def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, re
     previous = tmp_path / "data/tfx-backup-previous/dbus-serialbattery/config.ini"
     write(previous, "prior backup")
     write(app / "utils.py", "# old\n")
+    write(app / "battery.py", "# previous battery\n")
     write(app / "local.txt", "local")
     write(app / "custom-gui-install.sh", "# local helper")
     if restart_fails:
@@ -247,6 +249,7 @@ def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, re
     assert previous.read_text() == "prior backup"
     (backup,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??*/utils.py")
     assert backup.read_text() == "# old\n"
+    assert (app / "battery.py").read_text() == ("# previous battery\n" if restart_fails else "# fixture\n")
     assert (app / "utils.py").read_text() == (backup if restart_fails else package / "utils.py").read_text()
     assert (app / "local.txt").read_text() == "local"
     assert (app / "custom-gui-install.sh").read_text() == "# local helper"

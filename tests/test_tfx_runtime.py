@@ -30,7 +30,7 @@ def test_registration():
     assert b.read_status_data(None)
     h.setup_instance = Mock(return_value=True)
     h._dbusservice = MagicMock()
-    h.instance = h.callback_value_reset_soc_to = 0
+    h.instance = h.callback_value_reset_soc_to = h.bms_cable_alarm = 0
     h.settings = {"CustomName": "Test"}
     h._dbusname = h.bms_id = "mock"
     with patch.object(utils, "BATTERY_CELL_DATA_FORMAT", 1):
@@ -58,7 +58,6 @@ def test_loss_and_recovery():
     h.error = dict(cleared=True, count=0, timestamp_first=None, timestamp_last=None)
     h.cell_voltages_good = h.disconnect_threshold = None
     h.publish_dbus = Mock()
-    h.telemetry_upload = Mock()
     h._dbusservice = {}
     loop = Mock()
     with patch("dbushelper.monotonic") as clock, patch.object(utils, "BLOCK_ON_DISCONNECT", False):
@@ -155,3 +154,52 @@ def test_unavailable_port():
         assert not b.refresh_data()
         assert port.call_count == 1
         assert b.diagnostics["FailedPolls"] == 1
+
+
+def test_serial_poll_and_16_cells_without_derived_data():
+    b = battery()
+    b.capacity = 100
+    b.request_data = Mock(return_value=pack(">BB??BHx", 16, 2, True, True, 0, 101))
+    assert b.read_status_data(None)
+    del b.request_data
+    h = DbusHelper(b)
+    h._dbusservice = {}
+    loop = Mock()
+    payloads = [
+        (0x90, pack(">HHHH", 530, 0, 30125, 854)),
+        (0x93, pack(">B??BI", 1, True, True, 0, 78990)),
+        (0x91, pack(">HBHBxx", 3321, 10, 3301, 5)),
+        (0x98, bytes(8)),
+        (0x92, pack(">BBBBxxxx", 67, 2, 61, 1)),
+        (0x97, bytes(8)),
+    ]
+    for i in range(6):
+        payloads.append((0x95, pack(">BHHHx", i + 1, 3301 + i, 3302 + i, 3303 + i)))
+    replies = []
+    for command, data in payloads:
+        raw = bytes([1, command, 8]) + data
+        replies.append(raw + bytes([(165 + sum(raw)) & 255]))
+    with patch("bms.daly.open_serial_port") as port, patch("bms.daly.sleep"):
+        ser = port.return_value
+        ser.read_until.return_value = b"\xa5"
+        ser.read.side_effect = replies
+        h.publish_battery(loop)
+        assert [call.args[0][2] for call in ser.write.call_args_list] == [0x90, 0x93, 0x91, 0x98, 0x92, 0x97, 0x95]
+        loop.quit.assert_not_called()
+    data = h._dbusservice
+    assert data["/Connected"] == 1 and data["/Dc/0/Current"] == -12.5
+    assert data["/Capacity"] == 78.99 and data["/Soc"] == 85.4
+    assert data["/System/MaxVoltageCellId"] == "C10"
+    assert data["/Voltages/Cell16"] == 3.306 and len([p for p in data if p.startswith("/Voltages/Cell")]) == 16
+    assert data["/Diagnostics/SuccessfulPolls"] == 1
+
+
+def test_old_calculation_keys_do_not_load_algorithms(tmp_path):
+    import shutil
+
+    for name in ("config.default.ini", "utils.py"):
+        shutil.copy(Path(utils.__file__).parent / name, tmp_path)
+    (tmp_path / "config.ini").write_text("[DEFAULT]\nCVCM_ENABLE = True\nCCCM_SOC_ENABLE = True\nHISTORY_ENABLE = True\nTIME_TO_SOC_POINTS = 10,20\n")
+    config = runpy.run_path(str(tmp_path / "utils.py"))
+    assert config["validate_config_values"]()
+    assert not {"CVCM_ENABLE", "CCCM_SOC_ENABLE", "HISTORY_ENABLE", "TIME_TO_SOC_POINTS", "calc_linear_relationship"}.intersection(config)

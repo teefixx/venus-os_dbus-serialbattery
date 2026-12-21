@@ -26,12 +26,6 @@ jobs:
           sed -i --regexp-extended --expression="s/[0-9]+\.[0-9]+\.[0-9a-z\_\-]+/$VERSION/" "dbus-serialbattery/utils.py"
           grep -n "DRIVER_VERSION: str = " dbus-serialbattery/utils.py
 
-      - name: Change telemetry interval for release versions
-        run: |
-          grep -n "self.telemetry_upload_interval: int =" dbus-serialbattery/dbushelper.py
-          sed -i 's/self\.telemetry_upload_interval: int =.*/self.telemetry_upload_interval: int = 60 * 60 * 24  # 1 day/' dbus-serialbattery/dbushelper.py
-          grep -n "self.telemetry_upload_interval: int =" dbus-serialbattery/dbushelper.py
-
       - name: Change log size for release versions
         run: |
           grep -n "exec multilog" dbus-serialbattery/enable.sh

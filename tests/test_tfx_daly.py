@@ -4,7 +4,6 @@ from struct import pack
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-import utils
 from bms.daly import Daly
 from dbushelper import DbusHelper, _CachedDbusProxy
 
@@ -15,7 +14,7 @@ class TestDalyCells(TestCase):
         battery.request_data = Mock(return_value=pack(">bb??bhx", 16, 2, True, True, 0, 3))
         self.assertTrue(battery.read_status_data(None))
         self.assertEqual(len(battery.cells), 16)
-        self.assertTrue(all(not cell.balance for cell in battery.cells))
+        self.assertTrue(all(cell.balance is None for cell in battery.cells))
         first = battery.cells[0]
         self.assertTrue(battery.read_status_data(None))
         self.assertIs(first, battery.cells[0])
@@ -32,9 +31,6 @@ class TestDalyReset(TestCase):
         self.helper._dbusservice["/Settings/ResetSocToApply"] = 0
         self.stage = self.helper.callback_soc_reset_to
         self.apply = self.helper.callback_soc_reset_to_apply
-        calc = patch.object(utils, "SOC_CALCULATION", False)
-        calc.start()
-        self.addCleanup(calc.stop)
         idle = patch("gi.repository.GLib.idle_add")
         self.idle = idle.start()
         self.addCleanup(idle.stop)
@@ -68,9 +64,15 @@ class TestDalyReset(TestCase):
         self.assertIsNone(self.battery.soc_to_set)
         self.idle.assert_not_called()
 
-    def test_calculated_soc_does_not_write_to_bms(self):
-        with patch.object(utils, "SOC_CALCULATION", True):
+    def test_apply_does_not_change_reported_soc(self):
+        self.battery.soc = 73.5
+        self.assertTrue(self.stage("", 50))
+        self.assertTrue(self.apply("", 1))
+        self.assertEqual(self.battery.soc_to_set, 50)
+        self.assertEqual(self.battery.soc, 73.5)
+
+    def test_legacy_local_apply_never_writes_hardware(self):
+        with patch("dbushelper.utils.get_bool_from_config", return_value=True):
             self.assertTrue(self.stage("", 50))
-            self.assertTrue(self.apply("", 1))
-            self.assertEqual(self.battery.soc_calc, 50)
+            self.assertFalse(self.apply("", 1))
             self.assertIsNone(self.battery.soc_to_set)

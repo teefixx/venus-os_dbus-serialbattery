@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 import sys
-import logging
 import os
 import platform
 import dbus
@@ -9,14 +8,11 @@ from time import monotonic, sleep, time
 from utils import logger
 import utils
 from xml.etree import ElementTree
-import requests
-import threading
 import json
 
 # add path to velib_python
 sys.path.insert(1, os.path.join(os.path.dirname(__file__), "ext", "velib_python"))
 from vedbus import VeDbusService  # noqa: E402
-from ve_utils import get_vrm_portal_id  # noqa: E402
 from settingsdevice import SettingsDevice  # noqa: E402
 
 # Bus name Victron's settings daemon publishes on the system bus (D-Bus calls this a
@@ -29,12 +25,6 @@ VICTRON_SETTINGS_DBUS_NAME = "com.victronenergy.settings"
 VICTRON_SETTINGS_IFACE_NAME = "com.victronenergy.Settings"
 
 _SENTINEL = object()
-
-
-def _adjust_temperature(value, adjustment):
-    if value is None:
-        return None
-    return (value * adjustment[1]) + adjustment[0]
 
 
 class _CachedDbusProxy:
@@ -115,6 +105,33 @@ def get_bus(dbus_name: str) -> dbus.bus.BusConnection:
     return _bus_instances[dbus_name]
 
 
+ALARMS = {
+    "HighVoltage": "high_voltage",
+    "LowVoltage": "low_voltage",
+    "LowSoc": "low_soc",
+    "HighChargeCurrent": "high_charge_current",
+    "HighDischargeCurrent": "high_discharge_current",
+    "HighChargeTemperature": "high_charge_temperature",
+    "LowChargeTemperature": "low_charge_temperature",
+    "HighTemperature": "high_temperature",
+    "LowTemperature": "low_temperature",
+}
+
+UNAVAILABLE_PATHS = (
+    "/Info/BatteryLowVoltage",
+    "/Info/MaxChargeVoltage",
+    "/Info/MaxChargeCellVoltage",
+    "/Info/MaxChargeCurrent",
+    "/Info/MaxDischargeCurrent",
+    "/Dc/0/Power",
+    "/ConsumedAmphours",
+    "/TimeToGo",
+    "/CurrentAvg",
+    "/Dc/0/MidVoltage",
+    "/Dc/0/MidVoltageDeviation",
+)
+
+
 class DbusHelper:
     """
     This class is used to handle all the dbus communication.
@@ -147,27 +164,7 @@ class DbusHelper:
         )
 
         self.path_battery: str = None
-        self.save_charge_details_last: dict = {
-            "allow_max_voltage": self.battery.allow_max_voltage,
-            "max_voltage_start_time": self.battery.max_voltage_start_time,
-            "soc_calc": (self.battery.soc_calc if self.battery.soc_calc is not None else ""),
-            "soc_reset_last_reached": self.battery.soc_reset_last_reached,
-            "history_values": "",
-        }
-        self.history_calculated_last_time: int = 0
-        self.settings_saved_last_time: int = 0
-        """
-        Last time the history values were calculated.
-        """
-        self.last_seen_saved_last_time: int = 0
-        """
-        Last time the LastSeen dbus setting was refreshed.
-        """
-        self.telemetry_upload_error_count: int = 0
-        self.telemetry_upload_interval: int = 60 * 60 * 3  # 3 hours
-        self.telemetry_upload_last: int = 0
-        self.telemetry_upload_running: bool = False
-
+        self.last_seen_saved_last_time = int(time())
         self.callback_value_reset_soc_to: float = 100
         """
         Stores the last value written to the dbus path /Settings/ResetSocTo.
@@ -204,20 +201,12 @@ class DbusHelper:
             logger.error("** DRIVER STOPPED! Another battery with the same serial number/unique identifier " + f'"{self.bms_id}" found! **')
             logger.error("Please check that the batteries have unique identifiers.")
 
-            if "Ah" in self.bms_id:
-                logger.error("Change the battery capacities to be unique.")
-                logger.error("Example for batteries with 280 Ah:")
-                logger.error("- Battery 1: 279 Ah")
-                logger.error("- Battery 2: 280 Ah")
-                logger.error("- Battery 3: 281 Ah")
-                logger.error("This little difference does not matter for the battery.")
-            else:
-                logger.error("Change the customizable field in your BMS settings to be unique.")
             logger.error("To see which battery already uses this serial number/unique identifier check " + f'this file "{pid_file_path}"')
             logger.error("")
             logger.error("If you can't change any data in your BMS then set USE_PORT_AS_UNIQUE_ID = True in the config.ini file.")
 
-            self.pid_file.close()
+            if hasattr(self, "pid_file"):
+                self.pid_file.close()
             sleep(60)
             return False
 
@@ -258,11 +247,6 @@ class DbusHelper:
         :return: True if the instance was set up successfully, False if the instance could not be set up.
         """
 
-        # bms_id = self.battery.production if self.battery.production is not None else \
-        #     self.battery.port[self.battery.port.rfind('/') + 1:]
-        # bms_id = self.battery.port[self.battery.port.rfind("/") + 1 :]
-        logger.debug("setup_instance(): start")
-
         custom_name = self.battery.custom_name()
         device_instance = "1"
         device_instances_used = []
@@ -280,41 +264,6 @@ class DbusHelper:
             "/Settings/Devices",
         )
         logger.debug("setup_instance(): get_settings_with_values")
-        # output:
-        # {
-        #     "Settings": {
-        #         "Devices": {
-        #             "serialbattery_JK_B2A20S20P": {
-        #                 "AllowMaxVoltage",
-        #                 "ClassAndVrmInstance": "battery:3",
-        #                 "CustomName": "My Battery 1",
-        #                 "LastSeen": "1700926114",
-        #                 "MaxVoltageStartTime": "",
-        #                 "SocResetLastReached": 0,
-        #                 "UniqueIdentifier": "JK_B2A20S20P",
-        #             },
-        #             "serialbattery_JK_B2A20S25P": {
-        #                 "AllowMaxVoltage",
-        #                 "ClassAndVrmInstance": "battery:4",
-        #                 "CustomName": "My Battery 2",
-        #                 "LastSeen": "1700926114",
-        #                 "MaxVoltageStartTime": "",
-        #                 "SocResetLastReached": 0,
-        #                 "UniqueIdentifier": "JK_B2A20S25P",
-        #             },
-        #             "serialbattery_ttyUSB0": {
-        #                 "ClassAndVrmInstance": "battery:1",
-        #             },
-        #             "serialbattery_ttyUSB1": {
-        #                 "ClassAndVrmInstance": "battery:2",
-        #             },
-        #             "vegps_ttyUSB0": {
-        #                 "ClassAndVrmInstance": "gps:0"
-        #             },
-        #         }
-        #     }
-        # }
-
         newest_last_seen = 0
 
         # loop through devices in dbus settings
@@ -351,134 +300,17 @@ class DbusHelper:
                             device_instance = temp_instance
                             logger.info(f"--> Loading values from DeviceInstance: {device_instance} (Newer instance)")
 
-                        # check if the battery has AllowMaxVoltage set
-                        if "AllowMaxVoltage" in value and value["AllowMaxVoltage"] != "":
-
-                            try:
-                                self.battery.allow_max_voltage = True if int(value["AllowMaxVoltage"]) == 1 else False
-                                logger.debug(f"AllowMaxVoltage read from dbus: {self.battery.allow_max_voltage}")
-                            except Exception:
-                                # set error code, to show in the GUI that something is wrong
-                                self.battery.manage_error_code(8)
-
-                                logger.error("AllowMaxVoltage could not be converted to type int: " + str(value["AllowMaxVoltage"]))
-
-                        # check if the battery has CustomName set
-                        if "CustomName" in value and value["CustomName"] != "":
+                        if value.get("CustomName"):
                             custom_name = value["CustomName"]
 
-                        # check if the battery has MaxVoltageStartTime set
-                        if "MaxVoltageStartTime" in value and value["MaxVoltageStartTime"] != "":
-                            try:
-                                self.battery.max_voltage_start_time = int(value["MaxVoltageStartTime"])
-                                logger.debug(f"MaxVoltageStartTime read from dbus: {self.battery.max_voltage_start_time}")
-                            except Exception:
-                                # set error code, to show in the GUI that something is wrong
-                                self.battery.manage_error_code(8)
+        if not found_bms:
+            while str(device_instance) in device_instances_used:
+                device_instance = int(device_instance) + 1
 
-                                logger.error("MaxVoltageStartTime could not be converted to type int: " + str(value["MaxVoltageStartTime"]))
-
-                        # check if the battery has SocCalc set
-                        # load SOC from dbus only if SOC_CALCULATION is enabled
-                        if utils.SOC_CALCULATION:
-                            if "SocCalc" in value:
-                                try:
-                                    self.battery.soc_calc = float(value["SocCalc"])
-                                    logger.debug(f"Soc_calc read from dbus: {self.battery.soc_calc}")
-                                except Exception:
-                                    # set error code, to show in the GUI that something is wrong
-                                    self.battery.manage_error_code(8)
-
-                                    logger.error("SocCalc could not be converted to type float: " + str(value["SocCalc"]))
-                            else:
-                                logger.debug("Soc_calc not found in dbus")
-
-                        # check if the battery has SocResetLastReached set
-                        if "SocResetLastReached" in value and value["SocResetLastReached"] != "":
-                            try:
-                                self.battery.soc_reset_last_reached = int(value["SocResetLastReached"])
-                                logger.debug(f"SocResetLastReached read from dbus: {self.battery.soc_reset_last_reached}")
-                            except Exception:
-                                # set error code, to show in the GUI that something is wrong
-                                self.battery.manage_error_code(8)
-
-                                logger.error("SocResetLastReached could not be converted to type int: " + str(value["SocResetLastReached"]))
-
-                        # check if the battery has HistoryValues set
-                        if "HistoryValues" in value and value["HistoryValues"] != "":
-                            try:
-                                history_values = json.loads(value["HistoryValues"])
-                                logger.debug(f"HistoryValues read from dbus: {history_values}")
-                                for key in history_values:
-                                    setattr(self.battery.history, key, float(history_values[key]))
-                                    # Restore value after driver restart
-                                    if key == "last_discharge":
-                                        self.battery.charge_discharged_last = float(history_values[key])
-
-                            except Exception:
-                                # set error code, to show in the GUI that something is wrong
-                                self.battery.manage_error_code(8)
-
-                                logger.error("HistoryValues could not be converted from json: " + str(value["HistoryValues"]))
-
-                    # check the last seen time and remove the battery it it was not seen for 30 days
-                    elif "LastSeen" in value and int(value["LastSeen"]) < int(time()) - (60 * 60 * 24 * 30):
-                        # remove entry
-                        del_return = self.remove_settings(
-                            get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                            VICTRON_SETTINGS_DBUS_NAME,
-                            "/Settings/Devices/" + key,
-                            [
-                                "AllowMaxVoltage",
-                                "ClassAndVrmInstance",
-                                "CustomName",
-                                "LastSeen",
-                                "MaxVoltageStartTime",
-                                "SocCalc",
-                                "SocResetLastReached",
-                                "HistoryValues",
-                                "UniqueIdentifier",
-                            ],
-                        )
-                        logger.info(f"Remove /Settings/Devices/{key} from dbus. Delete result: {del_return}")
-
-                    # check if the battery has a last seen time, if not then it's an old entry and can be removed
-                    elif "LastSeen" not in value:
-                        del_return = self.remove_settings(
-                            get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                            VICTRON_SETTINGS_DBUS_NAME,
-                            "/Settings/Devices/" + key,
-                            ["ClassAndVrmInstance"],
-                        )
-                        logger.info(f"Remove /Settings/Devices/{key} from dbus. " + f"Old entry. Delete result: {del_return}")
-
-                if "ruuvi" in key:
-                    # check if Ruuvi tag is enabled, if not remove entry.
-                    if "Enabled" in value and value["Enabled"] == "0" and "ClassAndVrmInstance" not in value:
-                        del_return = self.remove_settings(
-                            get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                            VICTRON_SETTINGS_DBUS_NAME,
-                            "/Settings/Devices/" + key,
-                            ["CustomName", "Enabled", "TemperatureType"],
-                        )
-                        logger.info(
-                            f"Remove /Settings/Devices/{key} from dbus. "
-                            + f"Ruuvi tag was disabled and had no ClassAndVrmInstance. Delete result: {del_return}"
-                        )
-
-        logger.debug("setup_instance(): for loop ended")
-
-        # create class and crm instance
         class_and_vrm_instance = "battery:" + str(device_instance)
 
         # Prepare settings and write them to the Victron settings service (VICTRON_SETTINGS_DBUS_NAME).
         settings = {
-            "AllowMaxVoltage": [
-                self.path_battery + "/AllowMaxVoltage",
-                1 if self.battery.allow_max_voltage else 0,
-                0,
-                0,
-            ],
             "ClassAndVrmInstance": [
                 self.path_battery + "/ClassAndVrmInstance",
                 class_and_vrm_instance,
@@ -496,32 +328,6 @@ class DbusHelper:
                 int(time()),
                 0,
                 0,
-            ],
-            "MaxVoltageStartTime": [
-                self.path_battery + "/MaxVoltageStartTime",
-                (self.battery.max_voltage_start_time if self.battery.max_voltage_start_time is not None else ""),
-                0,
-                0,
-            ],
-            "SocCalc": [
-                self.path_battery + "/SocCalc",
-                (self.battery.soc_calc if self.battery.soc_calc is not None else ""),
-                0,
-                0,
-                1,  # set setting as silent, this prevents logging ing localsettings service
-            ],
-            "SocResetLastReached": [
-                self.path_battery + "/SocResetLastReached",
-                self.battery.soc_reset_last_reached,
-                0,
-                0,
-            ],
-            "HistoryValues": [
-                self.path_battery + "/HistoryValues",
-                "",
-                0,
-                0,
-                1,  # set setting as silent, this prevents logging ing localsettings service
             ],
             "UniqueIdentifier": [
                 self.path_battery + "/UniqueIdentifier",
@@ -607,313 +413,44 @@ class DbusHelper:
         self._dbusservice.add_path("/ProductName", self.battery.product_name())
         self._dbusservice.add_path("/FirmwareVersion", str(utils.DRIVER_VERSION))
         self._dbusservice.add_path("/HardwareVersion", self.battery.hardware_version)
-        self._dbusservice.add_path("/Connected", 1)
+        self._dbusservice.add_path("/Connected", int(bool(self.battery.online)))
         self._dbusservice.add_path(
             "/CustomName",
             self.settings["CustomName"],
             writeable=True,
             onchangecallback=self.callback_custom_name,
         )
-        self._dbusservice.add_path("/Serial", self.bms_id, writeable=True)
-        self._dbusservice.add_path("/DeviceName", self.battery.custom_field, writeable=True)
+        self._dbusservice.add_path("/Serial", self.bms_id)
+        self._dbusservice.add_path("/DeviceName", self.battery.custom_field)
 
         self._dbusservice.add_path("/Manufacturer", self.battery.type)
         self._dbusservice.add_path("/Family", self.battery.hardware_version)
 
-        self._dbusservice.add_path("/State", self.battery.state, writeable=True)
-        self._dbusservice.add_path("/Mode", 3, writeable=True)
-        self._dbusservice.add_path("/DeviceState", None, writeable=True)
-        self._dbusservice.add_path("/ErrorCode", self.battery.error_code, writeable=True)
-        self._dbusservice.add_path("/ConnectionInformation", "")
+        self._dbusservice.add_path("/InstalledCapacity", self.battery.capacity)
+        self._dbusservice.add_path("/System/NrOfCellsPerBattery", self.battery.cell_count)
+        self._dbusservice.add_path("/Settings/HasSettings", 1)
+        self._dbusservice.add_path("/Settings/HasTemperature", 1)
+        for path, value in self.measurements().items():
+            self._dbusservice.add_path(path, value, writeable=False)
 
-        # Create static battery info
-        self._dbusservice.add_path(
-            "/Info/BatteryLowVoltage",
-            self.battery.min_battery_voltage,
-            writeable=True,
-        )
-        self._dbusservice.add_path(
-            "/Info/MaxChargeVoltage",
-            self.battery.max_battery_voltage,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.2f}V".format(v),
-        )
-        self._dbusservice.add_path(
-            "/Info/MaxChargeCellVoltage",
-            (
-                round(self.battery.max_battery_voltage / self.battery.cell_count, 3)
-                if self.battery.max_battery_voltage is not None and self.battery.cell_count is not None
-                else None
-            ),
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.2f}V".format(v),
-        )
-        self._dbusservice.add_path(
-            "/Info/MaxChargeCurrent",
-            self.battery.max_battery_charge_current,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.2f}A".format(v),
-        )
-        self._dbusservice.add_path(
-            "/Info/MaxDischargeCurrent",
-            self.battery.max_battery_discharge_current,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.2f}A".format(v),
-        )
+        # Keep existing subscribers attached. No estimate or numeric default is available.
+        for path in UNAVAILABLE_PATHS:
+            self._dbusservice.add_path(path, None, writeable=False)
+        if utils.BATTERY_CELL_DATA_FORMAT:
+            prefix = "/Cell" if utils.BATTERY_CELL_DATA_FORMAT & 2 else "/Voltages"
+            for suffix in ("/Sum", "/Diff"):
+                self._dbusservice.add_path(prefix + suffix, None, writeable=False)
 
-        self._dbusservice.add_path("/Info/ChargeMode", None, writeable=True)
-        self._dbusservice.add_path("/Info/ChargeModeDebug", None, writeable=True)
-        self._dbusservice.add_path("/Info/ChargeModeDebugFloat", None, writeable=True)
-        self._dbusservice.add_path("/Info/ChargeModeDebugBulk", None, writeable=True)
-        self._dbusservice.add_path("/Info/ChargeLimitation", None, writeable=True)
-        self._dbusservice.add_path("/Info/DischargeLimitation", None, writeable=True)
-
-        self._dbusservice.add_path("/System/NrOfCellsPerBattery", self.battery.cell_count, writeable=True)
-        self._dbusservice.add_path("/System/NrOfModulesOnline", 1, writeable=True)
-        self._dbusservice.add_path("/System/NrOfModulesOffline", 0, writeable=True)
-        self._dbusservice.add_path("/System/NrOfModulesBlockingCharge", None, writeable=True)
-        self._dbusservice.add_path("/System/NrOfModulesBlockingDischarge", None, writeable=True)
-        self._dbusservice.add_path(
-            "/Capacity",
-            self.battery.get_capacity_remain(),
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.2f}Ah".format(v),
-        )
-        self._dbusservice.add_path(
-            "/InstalledCapacity",
-            self.battery.capacity,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.0f}Ah".format(v),
-        )
-        self._dbusservice.add_path(
-            "/ConsumedAmphours",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.0f}Ah".format(v),
-        )
-        # add original BMS capacity values for comparing when SOC_CALCULATION overrides them
-        if utils.SOC_CALCULATION or utils.EXTERNAL_SENSOR_DBUS_PATH_SOC is not None:
-            self._dbusservice.add_path(
-                "/CapacityBms",
-                None,
-                writeable=True,
-                gettextcallback=lambda p, v: "{:0.2f}Ah".format(v),
-            )
-            self._dbusservice.add_path(
-                "/ConsumedAmphoursBms",
-                None,
-                writeable=True,
-                gettextcallback=lambda p, v: "{:0.0f}Ah".format(v),
-            )
-
-        # Create SOC, DC and System items
-        self._dbusservice.add_path("/Soc", None, writeable=True)
-        # add original SOC for comparing
-        if utils.SOC_CALCULATION or utils.EXTERNAL_SENSOR_DBUS_PATH_SOC is not None:
-            self._dbusservice.add_path("/SocBms", None, writeable=True)
-
-        self._dbusservice.add_path("/Soh", None, writeable=True)
-        self._dbusservice.add_path(
-            "/Dc/0/Voltage",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:2.2f}V".format(v),
-        )
-        self._dbusservice.add_path(
-            "/Dc/0/Current",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:2.2f}A".format(v),
-        )
-        self._dbusservice.add_path(
-            "/Dc/0/Power",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.0f}W".format(v),
-        )
-        self._dbusservice.add_path("/Dc/0/Temperature", None, writeable=True)
-        self._dbusservice.add_path(
-            "/Dc/0/MidVoltage",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.2f}V".format(v),
-        )
-        self._dbusservice.add_path(
-            "/Dc/0/MidVoltageDeviation",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.1f}%".format(v),
-        )
-
-        # Create battery extras
-        self._dbusservice.add_path("/System/MinCellTemperature", None, writeable=True)
-        self._dbusservice.add_path("/System/MinTemperatureCellId", None, writeable=True)
-        self._dbusservice.add_path("/System/MaxCellTemperature", None, writeable=True)
-        self._dbusservice.add_path("/System/MaxTemperatureCellId", None, writeable=True)
-        self._dbusservice.add_path("/System/MOSTemperature", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature1", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature1Name", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature2", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature2Name", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature3", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature3Name", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature4", None, writeable=True)
-        self._dbusservice.add_path("/System/Temperature4Name", None, writeable=True)
-        self._dbusservice.add_path(
-            "/System/MaxCellVoltage",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.3f}V".format(v),
-        )
-        self._dbusservice.add_path("/System/MaxVoltageCellId", None, writeable=True)
-        self._dbusservice.add_path(
-            "/System/MinCellVoltage",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.3f}V".format(v),
-        )
-        self._dbusservice.add_path("/System/MinVoltageCellId", None, writeable=True)
-
-        self._dbusservice.add_path("/History/DeepestDischarge", None, writeable=True)
-        self._dbusservice.add_path("/History/LastDischarge", None, writeable=True)
-        self._dbusservice.add_path("/History/AverageDischarge", None, writeable=True)
-        self._dbusservice.add_path("/History/ChargeCycles", None, writeable=True)
-        self._dbusservice.add_path("/History/FullDischarges", None, writeable=True)
-        self._dbusservice.add_path("/History/TotalAhDrawn", None, writeable=True)
-        self._dbusservice.add_path("/History/MinimumVoltage", None, writeable=True)
-        self._dbusservice.add_path("/History/MaximumVoltage", None, writeable=True)
-        self._dbusservice.add_path("/History/MinimumCellVoltage", None, writeable=True)
-        self._dbusservice.add_path("/History/MaximumCellVoltage", None, writeable=True)
-        self._dbusservice.add_path("/History/TimeSinceLastFullCharge", None, writeable=True)
-        self._dbusservice.add_path("/History/AutomaticSyncs", None, writeable=True)
-        self._dbusservice.add_path("/History/LowVoltageAlarms", None, writeable=True)
-        self._dbusservice.add_path("/History/HighVoltageAlarms", None, writeable=True)
-        self._dbusservice.add_path("/History/MinimumTemperature", None, writeable=True)
-        self._dbusservice.add_path("/History/MaximumTemperature", None, writeable=True)
-        self._dbusservice.add_path("/History/DischargedEnergy", None, writeable=True)
-        self._dbusservice.add_path("/History/ChargedEnergy", None, writeable=True)
-        self._dbusservice.add_path("/History/Clear", self.battery.history.clear, writeable=True, onchangecallback=self.battery.history_reset_callback)
-        self._dbusservice.add_path("/History/CanBeCleared", 1, writeable=True)
-
-        self._dbusservice.add_path("/Balancing", None, writeable=True)
-        self._dbusservice.add_path("/Heating", None, writeable=True)
-        self._dbusservice.add_path("/Info/HeatingCurrent", None, writeable=True)
-        self._dbusservice.add_path("/Info/HeatingPower", None, writeable=True)
-        self._dbusservice.add_path("/Info/HeatingTemperatureStart", None, writeable=True)
-        self._dbusservice.add_path("/Info/HeatingTemperatureStop", None, writeable=True)
-        self._dbusservice.add_path("/Io/AllowToCharge", 0, writeable=True)
-        self._dbusservice.add_path("/Io/AllowToDischarge", 0, writeable=True)
-        self._dbusservice.add_path("/Io/AllowToBalance", 0, writeable=True)
-        self._dbusservice.add_path("/Io/AllowToHeat", 0, writeable=True)
-        # self._dbusservice.add_path('/SystemSwitch', 1, writeable=True)
-
-        # Create the alarms
-        self._dbusservice.add_path("/Alarms/LowVoltage", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/HighVoltage", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/LowCellVoltage", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/HighCellVoltage", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/LowSoc", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/StateOfHealth", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/HighChargeCurrent", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/HighDischargeCurrent", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/CellImbalance", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/InternalFailure", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/HighChargeTemperature", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/LowChargeTemperature", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/HighTemperature", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/LowTemperature", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/BmsCable", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/HighInternalTemperature", None, writeable=True)
-        self._dbusservice.add_path("/Alarms/FuseBlown", None, writeable=True)
-
-        # cell voltages
-        if utils.BATTERY_CELL_DATA_FORMAT > 0:
-            for i in range(1, len(self.battery.cells) + 1):
-                cellpath = "/Cell/%s/Volts" if (utils.BATTERY_CELL_DATA_FORMAT & 2) else "/Voltages/Cell%s"
-                self._dbusservice.add_path(
-                    cellpath % (str(i)),
-                    None,
-                    writeable=True,
-                    gettextcallback=lambda p, v: "{:0.3f}V".format(v),
-                )
-                if utils.BATTERY_CELL_DATA_FORMAT & 1:
-                    self._dbusservice.add_path("/Balances/Cell%s" % (str(i)), None, writeable=True)
-            pathbase = "Cell" if (utils.BATTERY_CELL_DATA_FORMAT & 2) else "Voltages"
-            self._dbusservice.add_path(
-                "/%s/Sum" % pathbase,
-                None,
-                writeable=True,
-                gettextcallback=lambda p, v: "{:2.2f}V".format(v),
-            )
-            self._dbusservice.add_path(
-                "/%s/Diff" % pathbase,
-                None,
-                writeable=True,
-                gettextcallback=lambda p, v: "{:0.3f}V".format(v),
-            )
-
-        self._dbusservice.add_path("/TimeToGo", None, writeable=True)
-        self._dbusservice.add_path(
-            "/CurrentAvg",
-            None,
-            writeable=True,
-            gettextcallback=lambda p, v: "{:0.2f}A".format(v),
-        )
-
-        # Create TimeToSoC items only if enabled, battery capacity is set and points are available
-        if utils.TIME_TO_GO_ENABLE and self.battery.capacity is not None and len(utils.TIME_TO_SOC_POINTS) > 0:
-            for num in utils.TIME_TO_SOC_POINTS:
-                self._dbusservice.add_path("/TimeToSoC/" + str(num), None, writeable=True)
-
-        logger.debug(f"Publish config values: {utils.PUBLISH_CONFIG_VALUES}")
         if utils.PUBLISH_CONFIG_VALUES:
             utils.publish_config_variables(self._dbusservice)
 
-        self._dbusservice.add_path("/Settings/HasTemperature", 1, writeable=True)
-
-        if self.battery.has_settings:
-            self._dbusservice.add_path("/Settings/HasSettings", 1, writeable=False)
-            if "callback_charging_force_off" in self.battery.callbacks_available:
-                self._dbusservice.add_path(
-                    "/Settings/ForceChargingOff",
-                    0,
-                    writeable=True,
-                    onchangecallback=self.battery.callback_charging_force_off,
-                )
-            if "callback_discharging_force_off" in self.battery.callbacks_available:
-                self._dbusservice.add_path(
-                    "/Settings/ForceDischargingOff",
-                    0,
-                    writeable=True,
-                    onchangecallback=self.battery.callback_discharging_force_off,
-                )
-            if "callback_balancing_turn_off" in self.battery.callbacks_available:
-                self._dbusservice.add_path(
-                    "/Settings/TurnBalancingOff",
-                    0,
-                    writeable=True,
-                    onchangecallback=self.battery.callback_balancing_turn_off,
-                )
-            if "callback_heating_turn_off" in self.battery.callbacks_available:
-                self._dbusservice.add_path(
-                    "/Settings/TurnHeatingOff",
-                    0,
-                    writeable=True,
-                    onchangecallback=self.battery.callback_heating_turn_off,
-                )
-            if "callback_soc_reset_to" in self.battery.callbacks_available:
-                self._dbusservice.add_path(
-                    "/Settings/ResetSocTo",
-                    self.callback_value_reset_soc_to,
-                    writeable=True,
-                    onchangecallback=self.callback_soc_reset_to,
-                )
-                self._dbusservice.add_path(
-                    "/Settings/ResetSocToApply",
-                    0,
-                    writeable=True,
-                    onchangecallback=self.callback_soc_reset_to_apply,
-                )
+        for setting, default, handler in (
+            ("ForceChargingOff", 0, self.battery.callback_charging_force_off),
+            ("ForceDischargingOff", 0, self.battery.callback_discharging_force_off),
+            ("ResetSocTo", self.callback_value_reset_soc_to, self.callback_soc_reset_to),
+            ("ResetSocToApply", 0, self.callback_soc_reset_to_apply),
+        ):
+            self._dbusservice.add_path("/Settings/" + setting, default, writeable=True, onchangecallback=handler)
 
         self._dbusservice.add_path("/JsonData", None, writeable=False)
 
@@ -946,20 +483,6 @@ class DbusHelper:
             self.battery.last_refresh_duration = time() - _refresh_start
             utils.capture_decoded_data(self.battery.port, self.battery.last_refresh_duration, result, self.battery)
 
-            # Check if external sensor is still connected
-            if utils.EXTERNAL_SENSOR_DBUS_DEVICE is not None and (
-                utils.EXTERNAL_SENSOR_DBUS_PATH_CURRENT is not None or utils.EXTERNAL_SENSOR_DBUS_PATH_SOC is not None
-            ):
-                # Check if external sensor was and is still connected
-                if self.battery.dbus_external_objects is not None and utils.EXTERNAL_SENSOR_DBUS_DEVICE not in get_bus(self._dbusname).list_names():
-                    logger.error("External current sensor was disconnected, falling back to internal sensor")
-                    self.battery.dbus_external_objects = None
-
-                # Check if external current sensor was not connected and is now connected
-                elif self.battery.dbus_external_objects is None and utils.EXTERNAL_SENSOR_DBUS_DEVICE in get_bus(self._dbusname).list_names():
-                    logger.info("External current sensor was connected, switching to external sensor")
-                    self.battery.setup_external_sensor()
-
             if result:
                 # A successful cycle ends a continuous outage immediately.
                 # Historical errors belong in diagnostics, not the safety timer.
@@ -973,22 +496,6 @@ class DbusHelper:
                 self.battery.online = True
                 self.battery.connection_info = "Connected"
 
-                # Calculate the values for the battery
-                self.battery.set_calculated_data()
-
-                # Adjust temperature readings
-                self.battery.temperature_1 = _adjust_temperature(self.battery.temperature_1, utils.TEMPERATURE_1_ADJUST)
-                self.battery.temperature_2 = _adjust_temperature(self.battery.temperature_2, utils.TEMPERATURE_2_ADJUST)
-                self.battery.temperature_3 = _adjust_temperature(self.battery.temperature_3, utils.TEMPERATURE_3_ADJUST)
-                self.battery.temperature_4 = _adjust_temperature(self.battery.temperature_4, utils.TEMPERATURE_4_ADJUST)
-                self.battery.temperature_mos = _adjust_temperature(self.battery.temperature_mos, utils.TEMPERATURE_MOS_ADJUST)
-
-                # This is to manage CVCL
-                self.battery.manage_charge_voltage()
-
-                # This is to manage CCL\DCL
-                self.battery.manage_charge_and_discharge_current()
-
                 # Manage battery error code reset
                 # Check if the error code should be reset every hour
                 if self.battery.error_code_last_reset_check < int(time()) - 3600:
@@ -1000,14 +507,6 @@ class DbusHelper:
                 # Manage battery state, if not set to error (10)
                 # change state from initializing to running, if there is no error
                 if self.battery.state == 0:
-                    self.battery.state = 9
-
-                # change state from running to standby, if charging and discharging is not allowed
-                if self.battery.state == 9 and not self.battery.get_allow_to_charge() and not self.battery.get_allow_to_discharge():
-                    self.battery.state = 14
-
-                # change state from standby to running, if charging or discharging is allowed
-                if self.battery.state == 14 and (self.battery.get_allow_to_charge() or self.battery.get_allow_to_discharge()):
                     self.battery.state = 9
 
             else:
@@ -1024,8 +523,13 @@ class DbusHelper:
                     low = self.battery.get_min_cell_voltage()
                     high = self.battery.get_max_cell_voltage()
                     # Never grant an extended grace period for missing or inconsistent data.
-                    valid = low is not None and high is not None and utils.BLOCK_ON_DISCONNECT_VOLTAGE_MIN < low <= high < utils.BLOCK_ON_DISCONNECT_VOLTAGE_MAX
-                    self.cell_voltages_good = valid and self.cell_voltages_good is not False
+                    # Values are cleared at the offline transition. Preserve the last
+                    # validated range for the existing reconnect timeout only.
+                    if self.error["cleared"] or low is not None or high is not None:
+                        valid = (
+                            low is not None and high is not None and utils.BLOCK_ON_DISCONNECT_VOLTAGE_MIN < low <= high < utils.BLOCK_ON_DISCONNECT_VOLTAGE_MAX
+                        )
+                        self.cell_voltages_good = valid and self.cell_voltages_good is not False
 
                     # set disconnect threshold time
                     if self.disconnect_threshold is None:
@@ -1046,23 +550,12 @@ class DbusHelper:
                                 + f"Exit in {self.disconnect_threshold} seconds if recovery does not occur."
                             )
 
-                            if not utils.BLOCK_ON_DISCONNECT:
-                                logger.error(
-                                    "    |- Cell voltages are"
-                                    + ("" if self.cell_voltages_good else " NOT")
-                                    + " in a safe threshold to proceed with charging/discharging without communication to the battery."
-                                )
-                                logger.error("Cell voltage range during disconnect: %s to %s V", low, high)
-
+                            logger.error("Last Daly cell voltage range: %s to %s V", low, high)
                             self.battery.init_values()
 
                     # set connection info
                     remaining = self.disconnect_threshold - time_since_first_error
-                    self.battery.connection_info = (
-                        f"Lost for: {self.battery.get_seconds_to_string(time_since_first_error, 3)} | "
-                        + f"Disconnect in: {self.battery.get_seconds_to_string(remaining, 3)} | "
-                        + f"Threshold: {self.battery.get_seconds_to_string(self.disconnect_threshold, 3)}"
-                    )
+                    self.battery.connection_info = f"Lost for {time_since_first_error} s. Restart in {remaining} s."
 
                     # set BMS cable alarm to warning
                     self.bms_cable_alarm = (
@@ -1088,9 +581,6 @@ class DbusHelper:
                 self._dbusservice["/Diagnostics/" + key] = value
             self.publish_dbus()
 
-            # upload telemetry data
-            self.telemetry_upload()
-
             # check if recovery failed and exit the loop to restart the driver
             # do this after publishing to dbus to set the alert from warning to error state
             if recovery_failed:
@@ -1103,332 +593,55 @@ class DbusHelper:
             traceback.print_exc()
             loop.quit()
 
-    def publish_dbus(self) -> None:
-        """
-        Publishes the battery data to dbus and refresh it.
-        """
-        self._dbusservice["/System/NrOfCellsPerBattery"] = self.battery.cell_count
-        if utils.SOC_CALCULATION or utils.EXTERNAL_SENSOR_DBUS_PATH_SOC is not None:
-            self._dbusservice["/Soc"] = round(self.battery.soc_calc, 2) if self.battery.soc_calc is not None else None
-            # add original SOC for comparing
-            self._dbusservice["/SocBms"] = round(self.battery.soc, 2) if self.battery.soc is not None else None
-        else:
-            self._dbusservice["/Soc"] = round(self.battery.soc_calc, 2) if self.battery.soc is not None else None
-        self._dbusservice["/Soh"] = round(self.battery.soh, 2) if self.battery.soh is not None else None
-        self._dbusservice["/Dc/0/Voltage"] = round(self.battery.voltage, 2) if self.battery.voltage is not None else None
-        self._dbusservice["/Dc/0/Current"] = round(self.battery.current_calc, 2) if self.battery.current_calc is not None else None
-        self._dbusservice["/Dc/0/Power"] = round(self.battery.power_calc, 2) if self.battery.power_calc is not None else None
-        self._dbusservice["/Dc/0/Temperature"] = self.battery.get_temperature()
-        self._dbusservice["/Capacity"] = self.battery.get_capacity_remain()
-        self._dbusservice["/ConsumedAmphours"] = self.battery.get_capacity_consumed()
-        if utils.SOC_CALCULATION or utils.EXTERNAL_SENSOR_DBUS_PATH_SOC is not None:
-            self._dbusservice["/CapacityBms"] = self.battery.get_capacity_remain_bms()
-            self._dbusservice["/ConsumedAmphoursBms"] = self.battery.get_capacity_consumed_bms()
+    def measurements(self):
+        """Map decoded Daly fields to Venus paths. Only transport state is local."""
+        b = self.battery
+        online = bool(b.online)
+        values = {
+            "/State": b.state,
+            "/ErrorCode": b.error_code,
+            "/ConnectionInformation": b.connection_info,
+            "/Alarms/BmsCable": self.bms_cable_alarm if utils.BMS_CABLE_ALARM else 0,
+            "/System/NrOfModulesOnline": int(online),
+            "/System/NrOfModulesOffline": int(not online),
+            "/Soc": b.soc,
+            "/Capacity": b.capacity_remain,
+            "/History/ChargeCycles": b.charge_cycles,
+            "/Dc/0/Voltage": b.voltage,
+            "/Dc/0/Current": b.current,
+            "/Dc/0/Temperature": b.temperature_2,
+            "/System/Temperature1": b.temperature_1,
+            "/System/Temperature2": b.temperature_2,
+            "/System/Temperature1Name": utils.TEMPERATURE_1_NAME,
+            "/System/Temperature2Name": utils.TEMPERATURE_2_NAME,
+            "/System/MinCellTemperature": b.temperature_1,
+            "/System/MaxCellTemperature": b.temperature_2,
+            "/System/MinTemperatureCellId": b.temperature_min_id,
+            "/System/MaxTemperatureCellId": b.temperature_max_id,
+            "/System/MinCellVoltage": b.cell_min_voltage,
+            "/System/MaxCellVoltage": b.cell_max_voltage,
+            "/System/MinVoltageCellId": f"C{b.cell_min_no}" if b.cell_min_no is not None else None,
+            "/System/MaxVoltageCellId": f"C{b.cell_max_no}" if b.cell_max_no is not None else None,
+        }
+        for direction, fet in (("Charge", b.charge_fet), ("Discharge", b.discharge_fet)):
+            allowed = online and fet is True and b.state != 10
+            values["/Io/AllowTo" + direction] = int(allowed)
+            values["/System/NrOfModulesBlocking" + direction] = int(not allowed)
+        for name, field in ALARMS.items():
+            values["/Alarms/" + name] = getattr(b.protection, field)
+        fmt = utils.BATTERY_CELL_DATA_FORMAT
+        if fmt:
+            for number, cell in enumerate(b.cells, 1):
+                path = f"/Cell/{number}/Volts" if fmt & 2 else f"/Voltages/Cell{number}"
+                values[path] = cell.voltage
+                if fmt & 1:
+                    values[f"/Balances/Cell{number}"] = int(cell.balance) if cell.balance is not None else None
+        return values
 
-        midpoint, deviation = self.battery.get_midvoltage()
-        if midpoint is not None:
-            self._dbusservice["/Dc/0/MidVoltage"] = midpoint
-            self._dbusservice["/Dc/0/MidVoltageDeviation"] = deviation
+    def publish_dbus(self):
+        for path, value in self.measurements().items():
+            self._dbusservice[path] = value
 
-        # Update battery extras
-        self._dbusservice["/State"] = self.battery.state
-
-        # Switch_DeviceState enum: 0x100=Connected, 0x101=Over_Temperature, 0x102=Temperature_Warning,
-        # 0x103=Channel_Fault, 0x104=Channel_Tripped, 0x105=Under_Voltage
-        if self.battery.protection.internal_failure == 2:
-            device_state = 0x103
-        elif self.battery.protection.high_temperature == 2 or self.battery.protection.high_charge_temperature == 2:
-            device_state = 0x101
-        elif self.battery.protection.high_temperature == 1 or self.battery.protection.high_charge_temperature == 1:
-            device_state = 0x102
-        elif self.battery.protection.low_voltage == 2:
-            device_state = 0x105
-        elif not self.battery.get_allow_to_charge() and not self.battery.get_allow_to_discharge():
-            device_state = 0x104
-        else:
-            device_state = 0x100
-        self._dbusservice["/DeviceState"] = device_state
-
-        # Mode 4=Off (BMS-forced, read-only in GUI), 3=On, 0xfc=Standby (user-selectable)
-        if self.battery.state == 14:
-            self._dbusservice["/Mode"] = 4
-        elif not self.battery.get_allow_to_charge() and not self.battery.get_allow_to_discharge():
-            self._dbusservice["/Mode"] = 0xFC
-        elif self._dbusservice["/Mode"] in (4, 0xFC):
-            # Recover to On once protection clears or shutdown ends
-            self._dbusservice["/Mode"] = 3
-
-        # https://github.com/victronenergy/veutil/blob/master/inc/veutil/ve_regs_payload.h
-        # https://github.com/victronenergy/veutil/blob/master/src/qt/bms_error.cpp
-        self._dbusservice["/ErrorCode"] = self.battery.error_code
-        self._dbusservice["/ConnectionInformation"] = self.battery.connection_info
-
-        self._dbusservice["/History/DeepestDischarge"] = (
-            abs(self.battery.history.deepest_discharge) * -1 if self.battery.history.deepest_discharge is not None else None
-        )
-        self._dbusservice["/History/LastDischarge"] = abs(self.battery.history.last_discharge) * -1 if self.battery.history.last_discharge is not None else None
-        self._dbusservice["/History/AverageDischarge"] = (
-            abs(self.battery.history.average_discharge) * -1 if self.battery.history.average_discharge is not None else None
-        )
-        self._dbusservice["/History/TotalAhDrawn"] = abs(self.battery.history.total_ah_drawn) * -1 if self.battery.history.total_ah_drawn is not None else None
-        self._dbusservice["/History/ChargeCycles"] = self.battery.history.charge_cycles
-        self._dbusservice["/History/FullDischarges"] = self.battery.history.full_discharges
-        self._dbusservice["/History/MinimumVoltage"] = self.battery.history.minimum_voltage
-        self._dbusservice["/History/MaximumVoltage"] = self.battery.history.maximum_voltage
-        self._dbusservice["/History/MinimumCellVoltage"] = self.battery.history.minimum_cell_voltage
-        self._dbusservice["/History/MaximumCellVoltage"] = self.battery.history.maximum_cell_voltage
-        self._dbusservice["/History/TimeSinceLastFullCharge"] = (
-            int(time()) - self.battery.history.timestamp_last_full_charge if self.battery.history.timestamp_last_full_charge is not None else None
-        )
-        self._dbusservice["/History/AutomaticSyncs"] = self.battery.history.automatic_syncs
-        self._dbusservice["/History/LowVoltageAlarms"] = self.battery.history.low_voltage_alarms
-        self._dbusservice["/History/HighVoltageAlarms"] = self.battery.history.high_voltage_alarms
-        self._dbusservice["/History/MinimumTemperature"] = self.battery.history.minimum_temperature
-        self._dbusservice["/History/MaximumTemperature"] = self.battery.history.maximum_temperature
-        self._dbusservice["/History/DischargedEnergy"] = self.battery.history.discharged_energy
-        self._dbusservice["/History/ChargedEnergy"] = self.battery.history.charged_energy
-        self._dbusservice["/History/Clear"] = self.battery.history.clear
-
-        self._dbusservice["/Io/AllowToCharge"] = 1 if self.battery.get_allow_to_charge() else 0
-        self._dbusservice["/Io/AllowToDischarge"] = 1 if self.battery.get_allow_to_discharge() else 0
-        self._dbusservice["/Io/AllowToBalance"] = 1 if self.battery.get_allow_to_balance() else 0 if self.battery.get_allow_to_balance() is not None else None
-        self._dbusservice["/Io/AllowToHeat"] = 1 if self.battery.get_allow_to_heat() else 0 if self.battery.get_allow_to_heat() is not None else None
-        self._dbusservice["/System/NrOfModulesBlockingCharge"] = 0 if self.battery.get_allow_to_charge() else 1
-        self._dbusservice["/System/NrOfModulesBlockingDischarge"] = 0 if self.battery.get_allow_to_discharge() else 1
-        self._dbusservice["/System/NrOfModulesOnline"] = 1 if self.battery.online else 0
-        self._dbusservice["/System/NrOfModulesOffline"] = 0 if self.battery.online else 1
-        self._dbusservice["/System/MinCellTemperature"] = self.battery.get_min_temperature()
-        self._dbusservice["/System/MinTemperatureCellId"] = self.battery.get_min_temperature_id()
-        self._dbusservice["/System/MaxCellTemperature"] = self.battery.get_max_temperature()
-        self._dbusservice["/System/MaxTemperatureCellId"] = self.battery.get_max_temperature_id()
-        self._dbusservice["/System/MOSTemperature"] = self.battery.temperature_mos
-        self._dbusservice["/System/Temperature1"] = self.battery.temperature_1
-        self._dbusservice["/System/Temperature1Name"] = utils.TEMPERATURE_1_NAME
-        self._dbusservice["/System/Temperature2"] = self.battery.temperature_2
-        self._dbusservice["/System/Temperature2Name"] = utils.TEMPERATURE_2_NAME
-        self._dbusservice["/System/Temperature3"] = self.battery.temperature_3
-        self._dbusservice["/System/Temperature3Name"] = utils.TEMPERATURE_3_NAME
-        self._dbusservice["/System/Temperature4"] = self.battery.temperature_4
-        self._dbusservice["/System/Temperature4Name"] = utils.TEMPERATURE_4_NAME
-
-        # Voltage control
-        self._dbusservice["/Info/BatteryLowVoltage"] = self.battery.min_battery_voltage
-        self._dbusservice["/Info/MaxChargeVoltage"] = (
-            round(self.battery.control_voltage + utils.VOLTAGE_DROP, 2) if self.battery.control_voltage is not None else None
-        )
-        self._dbusservice["/Info/MaxChargeCellVoltage"] = (
-            round(self.battery.max_battery_voltage / self.battery.cell_count, 3)
-            if self.battery.max_battery_voltage is not None and self.battery.cell_count is not None
-            else None
-        )
-
-        # Charge control. Skip None writes so consumers like dbus-aggregate-batteries
-        # that arithmetic on these paths don't crash on transient None during startup
-        # or a dead-bus window. The initial value set at add_path() (static configured
-        # maximum) stays in place until manage_charge_and_discharge_current() runs.
-        if self.battery.control_charge_current is not None:
-            self._dbusservice["/Info/MaxChargeCurrent"] = self.battery.control_charge_current
-        if self.battery.control_discharge_current is not None:
-            self._dbusservice["/Info/MaxDischargeCurrent"] = self.battery.control_discharge_current
-
-        # Voltage and charge control info (custom dbus paths)
-        self._dbusservice["/Info/ChargeMode"] = self.battery.charge_mode
-        self._dbusservice["/Info/ChargeModeDebug"] = self.battery.charge_mode_debug
-        self._dbusservice["/Info/ChargeModeDebugFloat"] = self.battery.charge_mode_debug_float
-        self._dbusservice["/Info/ChargeModeDebugBulk"] = self.battery.charge_mode_debug_bulk
-        self._dbusservice["/Info/ChargeLimitation"] = self.battery.charge_limitation
-        self._dbusservice["/Info/DischargeLimitation"] = self.battery.discharge_limitation
-
-        # Updates from cells
-        self._dbusservice["/System/MinVoltageCellId"] = self.battery.get_min_cell_desc()
-        self._dbusservice["/System/MaxVoltageCellId"] = self.battery.get_max_cell_desc()
-        self._dbusservice["/System/MinCellVoltage"] = self.battery.get_min_cell_voltage()
-        self._dbusservice["/System/MaxCellVoltage"] = self.battery.get_max_cell_voltage()
-        self._dbusservice["/Balancing"] = self.battery.get_balancing()
-        self._dbusservice["/Heating"] = self.battery.get_heating()
-        self._dbusservice["/Info/HeatingCurrent"] = self.battery.heater_current
-        self._dbusservice["/Info/HeatingPower"] = self.battery.heater_power
-        self._dbusservice["/Info/HeatingTemperatureStart"] = self.battery.heater_temperature_start
-        self._dbusservice["/Info/HeatingTemperatureStop"] = self.battery.heater_temperature_stop
-
-        # Update the alarms
-        self.battery.protection.set_previous()
-        self._dbusservice["/Alarms/LowVoltage"] = self.battery.protection.low_voltage
-        self._dbusservice["/Alarms/LowCellVoltage"] = self.battery.protection.low_cell_voltage
-        # disable high voltage warning temporarly, if loading to bulk voltage and bulk voltage reached is 30 minutes ago
-        self._dbusservice["/Alarms/HighVoltage"] = (
-            self.battery.protection.high_voltage
-            if (self.battery.soc_reset_requested is False and self.battery.soc_reset_last_reached < int(time()) - (60 * 30))
-            else 0
-        )
-        self._dbusservice["/Alarms/HighCellVoltage"] = (
-            self.battery.protection.high_cell_voltage
-            if (self.battery.soc_reset_requested is False and self.battery.soc_reset_last_reached < int(time()) - (60 * 30))
-            else 0
-        )
-        self._dbusservice["/Alarms/LowSoc"] = self.battery.protection.low_soc
-        self._dbusservice["/Alarms/HighChargeCurrent"] = self.battery.protection.high_charge_current
-        self._dbusservice["/Alarms/HighDischargeCurrent"] = self.battery.protection.high_discharge_current
-        self._dbusservice["/Alarms/CellImbalance"] = self.battery.protection.cell_imbalance
-        self._dbusservice["/Alarms/InternalFailure"] = self.battery.protection.internal_failure
-        self._dbusservice["/Alarms/HighChargeTemperature"] = self.battery.protection.high_charge_temperature
-        self._dbusservice["/Alarms/LowChargeTemperature"] = self.battery.protection.low_charge_temperature
-        self._dbusservice["/Alarms/HighTemperature"] = self.battery.protection.high_temperature
-        self._dbusservice["/Alarms/LowTemperature"] = self.battery.protection.low_temperature
-        self._dbusservice["/Alarms/BmsCable"] = self.bms_cable_alarm if utils.BMS_CABLE_ALARM else 0
-        self._dbusservice["/Alarms/HighInternalTemperature"] = self.battery.protection.high_internal_temperature
-        self._dbusservice["/Alarms/FuseBlown"] = self.battery.protection.fuse_blown
-
-        # cell voltages
-        if utils.BATTERY_CELL_DATA_FORMAT > 0:
-            try:
-                cell_voltage_max = utils.MAX_CELL_VOLTAGE * 2
-                voltage_sum = 0
-                for i in range(len(self.battery.cells)):
-                    voltage = self.battery.cells[i].voltage
-                    if voltage is not None and voltage > cell_voltage_max:
-                        logger.warning(f"Implausible cell {i + 1} voltage {voltage} V detected (max {cell_voltage_max} V), skipping")
-                        voltage = None
-                    cellpath = "/Cell/%s/Volts" if (utils.BATTERY_CELL_DATA_FORMAT & 2) else "/Voltages/Cell%s"
-                    self._dbusservice[cellpath % (str(i + 1))] = voltage
-                    if utils.BATTERY_CELL_DATA_FORMAT & 1:
-                        self._dbusservice["/Balances/Cell%s" % (str(i + 1))] = self.battery.get_cell_balancing(i)
-                    if voltage:
-                        voltage_sum += voltage
-                pathbase = "Cell" if (utils.BATTERY_CELL_DATA_FORMAT & 2) else "Voltages"
-                self._dbusservice["/%s/Sum" % pathbase] = round(voltage_sum, 2)
-                cell_max = self.battery.get_max_cell_voltage()
-                cell_min = self.battery.get_min_cell_voltage()
-                self._dbusservice["/%s/Diff" % pathbase] = round(cell_max - cell_min, 3) if cell_max is not None and cell_min is not None else None
-            except Exception:
-                # set error code, to show in the GUI that something is wrong
-                self.battery.manage_error_code(8)
-
-                exception_type, exception_object, exception_traceback = sys.exc_info()
-                file = exception_traceback.tb_frame.f_code.co_filename
-                line = exception_traceback.tb_lineno
-                logger.error("Non blocking exception occurred: " + f"{repr(exception_object)} of type {exception_type} in {file} line #{line}")
-
-        # Calculate average current for the last 300 cycles
-        self.battery.previous_current_avg = self.battery.current_avg
-        if self.battery.current_calc is not None:
-            self.battery.current_avg_lst.append(self.battery.current_calc)
-            # delete oldest value
-            if len(self.battery.current_avg_lst) > 300:
-                del self.battery.current_avg_lst[0]
-
-            self.battery.current_avg = round(
-                sum(self.battery.current_avg_lst) / len(self.battery.current_avg_lst),
-                2,
-            )
-        else:
-            self.battery.current_avg = None
-
-        self._dbusservice["/CurrentAvg"] = self.battery.current_avg
-
-        # Update TimeToGo and/or TimeToSoC
-        try:
-            # if Time-To-Go or Time-To-SoC is enabled
-
-            if (
-                self.battery.capacity is not None
-                and self.battery.current_avg is not None
-                and (utils.TIME_TO_GO_ENABLE or len(utils.TIME_TO_SOC_POINTS) > 0)
-                and (int(time()) - self.battery.time_to_soc_update >= utils.TIME_TO_SOC_RECALCULATE_EVERY)
-            ):
-                self.battery.time_to_soc_update = int(time())
-
-                percent_per_seconds = abs(self.battery.current_avg / (self.battery.capacity / 100)) / 3600
-
-                # Update TimeToGo item
-                if utils.TIME_TO_GO_ENABLE and percent_per_seconds is not None:
-
-                    # Get settings from dbus
-                    settings_battery_life = self.get_settings_with_values(
-                        get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                        VICTRON_SETTINGS_DBUS_NAME,
-                        "/Settings/CGwacs/BatteryLife",
-                    )
-                    settings_hub4mode = self.get_settings_with_values(
-                        get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                        VICTRON_SETTINGS_DBUS_NAME,
-                        "/Settings/CGwacs/Hub4Mode",
-                    )
-
-                    hub4mode = int(settings_hub4mode["Settings"]["CGwacs"]["Hub4Mode"]) if "Settings" in settings_hub4mode else None
-                    state = (
-                        int(settings_battery_life["Settings"]["CGwacs"]["BatteryLife"]["State"])
-                        if "Settings" in settings_battery_life and "State" in settings_battery_life["Settings"]["CGwacs"]["BatteryLife"]
-                        else None
-                    )
-                    # Venus OS returns SoC limits as float strings (e.g. "15.0"), so int() alone
-                    # would raise ValueError; float() parses the decimal first.
-                    minimum_soc_limit = (
-                        int(float(settings_battery_life["Settings"]["CGwacs"]["BatteryLife"]["MinimumSocLimit"]))
-                        if "Settings" in settings_battery_life and "MinimumSocLimit" in settings_battery_life["Settings"]["CGwacs"]["BatteryLife"]
-                        else None
-                    )
-                    soc_limit = (
-                        int(float(settings_battery_life["Settings"]["CGwacs"]["BatteryLife"]["SocLimit"]))
-                        if "Settings" in settings_battery_life and "SocLimit" in settings_battery_life["Settings"]["CGwacs"]["BatteryLife"]
-                        else None
-                    )
-
-                    if hub4mode == 1 and state != 9 and minimum_soc_limit is not None and soc_limit is not None:
-                        # Optimized without BatteryLife
-                        if state >= 10 and state <= 12:
-                            time_to_go_soc = minimum_soc_limit
-                            logger.debug(f"Time-to-Go: Use /Settings/CGwacs/BatteryLife/MinimumSocLimit: {time_to_go_soc}")
-                        # Optimized with BatteryLife
-                        else:
-                            time_to_go_soc = soc_limit
-                            logger.debug(f"Time-to-Go: Use /Settings/CGwacs/BatteryLife/SocLimit: {time_to_go_soc}")
-                    # External control
-                    # Keep batteries charged
-                    # all others fall back to default
-                    else:
-                        time_to_go_soc = utils.SOC_LOW_WARNING
-                        logger.debug(f"Time-to-Go: Use utils.SOC_LOW_WARNING: {time_to_go_soc}")
-
-                    # Update TimeToGo item, has to be a positive int since it's used from dbus-systemcalc-py
-                    time_to_go = self.battery.get_time_to_soc(
-                        # switch value depending on charging/discharging
-                        (time_to_go_soc if self.battery.current_avg < 0 else 100),
-                        percent_per_seconds,
-                        True,
-                    )
-
-                    # Check that time_to_go is not None and current is not near zero
-                    self._dbusservice["/TimeToGo"] = abs(int(time_to_go)) if time_to_go is not None and abs(self.battery.current_avg) > 0.1 else None
-
-                # Update TimeToSoc items
-                if len(utils.TIME_TO_SOC_POINTS) > 0:
-                    for num in utils.TIME_TO_SOC_POINTS:
-                        self._dbusservice["/TimeToSoC/" + str(num)] = (
-                            self.battery.get_time_to_soc(num, percent_per_seconds) if self.battery.current_avg else None
-                        )
-
-        except Exception:
-            # set error code, to show in the GUI that something is wrong
-            self.battery.manage_error_code(8)
-
-            exception_type, exception_object, exception_traceback = sys.exc_info()
-            file = exception_traceback.tb_frame.f_code.co_filename
-            line = exception_traceback.tb_lineno
-            logger.error("Non blocking exception occurred: " + f"{repr(exception_object)} of type {exception_type} in {file} line #{line}")
-
-        # calculate history values every 60 seconds
-        if utils.HISTORY_ENABLE and int(time()) - self.history_calculated_last_time >= 60:
-            self.battery.history_calculate_values()
-            self.history_calculated_last_time = int(time())
-
-        # save settings every 15 seconds to dbus
-        if int(time()) - self.settings_saved_last_time >= 15:
-            self.save_current_battery_state()
-            self.settings_saved_last_time = int(time())
-
-        # refresh LastSeen daily: setup_instance() removes entries not seen for over 30 days,
-        # which orphans the other batteries on this port once driver uptime exceeds that
         if int(time()) - self.last_seen_saved_last_time >= 60 * 60 * 24:
             self.set_settings(
                 get_bus(VICTRON_SETTINGS_DBUS_NAME),
@@ -1438,10 +651,6 @@ class DbusHelper:
                 int(time()),
             )
             self.last_seen_saved_last_time = int(time())
-
-        if logger.isEnabledFor(logging.DEBUG) and self.battery.soc is not None:
-            logger.debug("logged to dbus [%s]" % str(round(self.battery.soc, 2)))
-            self.battery.log_cell_data()
 
         # get all paths from the dbus service
         if utils.PUBLISH_BATTERY_DATA_AS_JSON:
@@ -1583,32 +792,6 @@ class DbusHelper:
 
             logger.error(f"Failed to set setting: {e}")
 
-    def remove_settings(self, bus, service: str, object_path: str, setting_name: list) -> bool:
-        """
-        Remove a setting from dbus.
-
-        :param bus: The dbus object.
-        :param service: The service name.
-        :param object_path: The object path.
-        :param setting_name: The setting name.
-        :return: True if the setting was removed, otherwise False.
-        """
-        obj = bus.get_object(service, object_path)
-        # iface = dbus.Interface(obj, "org.freedesktop.DBus.Introspectable")
-        # xml_string = iface.Introspect()
-        # print(xml_string)
-        settings_iface = dbus.Interface(obj, VICTRON_SETTINGS_IFACE_NAME)
-        method = settings_iface.get_dbus_method("RemoveSettings")
-        try:
-            logger.debug(f"Removed setting at {object_path}")
-            return True if method(setting_name) == 0 else False
-        except dbus.exceptions.DBusException as err:
-            # set error code, to show in the GUI that something is wrong
-            self.battery.manage_error_code(8)
-
-            logger.error("Failed to remove setting")
-            logger.error(err)
-
     def create_nested_dict(self, path, value) -> dict:
         """
         Creates a nested dictionary from a given path and value.
@@ -1697,14 +880,16 @@ class DbusHelper:
         if trigger != 1:
             return False
 
+        # Older configurations could redirect Apply to a local-only counter.
+        # Never reinterpret such a request as a hardware write.
+        if utils.get_bool_from_config("DEFAULT", "SOC_CALCULATION"):
+            logger.warning("ResetSocToApply blocked by legacy local SOC_CALCULATION setting")
+            return False
         target = self.callback_value_reset_soc_to
         if not 0 <= target <= 100:
             return False
         try:
-            if utils.SOC_CALCULATION:
-                self.battery.soc_calc = target
-                self.battery.soc_calc_capacity_remain = None
-            elif not self.battery.callback_soc_reset_to(path, target):
+            if not self.battery.callback_soc_reset_to(path, target):
                 return False
         except Exception:
             logger.exception("SoC reset request failed")
@@ -1724,206 +909,3 @@ class DbusHelper:
         return True
 
     # save current battery states to dbus
-    def save_current_battery_state(self) -> bool:
-        """
-        Save the current battery state to dbus.
-
-        This function saves the current battery state to dbus. It checks if the values have changed and
-        only saves the values that have changed.
-
-        :return: True if the values have been saved, otherwise False.
-        """
-        result = True
-
-        if self.battery.allow_max_voltage != self.save_charge_details_last["allow_max_voltage"]:
-            save_ok = self.set_settings(
-                get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                VICTRON_SETTINGS_DBUS_NAME,
-                self.path_battery,
-                "AllowMaxVoltage",
-                1 if self.battery.allow_max_voltage else 0,
-            )
-            if not save_ok:
-                logger.error(f"Failed to save AllowMaxVoltage ({self.battery.allow_max_voltage}).")
-                result = False
-            else:
-                logger.debug(f"Saved AllowMaxVoltage. Before {self.save_charge_details_last['allow_max_voltage']}, after {self.battery.allow_max_voltage}")
-                self.save_charge_details_last["allow_max_voltage"] = self.battery.allow_max_voltage
-
-        if self.battery.max_voltage_start_time != self.save_charge_details_last["max_voltage_start_time"]:
-            save_ok = self.set_settings(
-                get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                VICTRON_SETTINGS_DBUS_NAME,
-                self.path_battery,
-                "MaxVoltageStartTime",
-                (self.battery.max_voltage_start_time if self.battery.max_voltage_start_time is not None else ""),
-            )
-            if not save_ok:
-                logger.error(f"Failed to save MaxVoltageStartTime ({self.battery.max_voltage_start_time}).")
-                result = False
-            else:
-                logger.debug(
-                    f"Saved MaxVoltageStartTime. Before {self.save_charge_details_last['max_voltage_start_time']}, after {self.battery.max_voltage_start_time}"
-                )
-                self.save_charge_details_last["max_voltage_start_time"] = self.battery.max_voltage_start_time
-
-        if self.battery.soc_calc != self.save_charge_details_last["soc_calc"]:
-            save_ok = self.set_settings(
-                get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                VICTRON_SETTINGS_DBUS_NAME,
-                self.path_battery,
-                "SocCalc",
-                self.battery.soc_calc,
-            )
-            if not save_ok:
-                logger.error(f"Failed to save SocCalc ({self.battery.soc_calc}).")
-                result = False
-            else:
-                logger.debug(f"Saved SocCalc. Before {self.save_charge_details_last['soc_calc']}, after {self.battery.soc_calc}")
-                self.save_charge_details_last["soc_calc"] = self.battery.soc_calc
-
-        if self.battery.soc_reset_last_reached != self.save_charge_details_last["soc_reset_last_reached"]:
-            save_ok = self.set_settings(
-                get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                VICTRON_SETTINGS_DBUS_NAME,
-                self.path_battery,
-                "SocResetLastReached",
-                self.battery.soc_reset_last_reached,
-            )
-            if not save_ok:
-                logger.error(f"Failed to save SocResetLastReached ({self.battery.soc_reset_last_reached}).")
-                result = False
-            else:
-                logger.debug(
-                    f"Saved SocResetLastReached. Before {self.save_charge_details_last['soc_reset_last_reached']}, after {self.battery.soc_reset_last_reached}"
-                )
-                self.save_charge_details_last["soc_reset_last_reached"] = self.battery.soc_reset_last_reached
-
-        # copy history values
-        history_values_dict = self.battery.history.__dict__.copy()
-        # remove values that should not be saved
-        history_remove_values = self.battery.history.exclude_values_to_calculate + ["exclude_values_to_calculate"]
-        # remove keys that should not be saved
-        for key in history_remove_values:
-            history_values_dict.pop(key, None)
-        # remove keys with None values
-        keys_to_remove = [key for key, value in history_values_dict.items() if value is None]
-        for key in keys_to_remove:
-            history_values_dict.pop(key)
-
-        history_values = json.dumps(history_values_dict)
-        if history_values != self.save_charge_details_last["history_values"]:
-            save_ok = self.set_settings(
-                get_bus(VICTRON_SETTINGS_DBUS_NAME),
-                VICTRON_SETTINGS_DBUS_NAME,
-                self.path_battery,
-                "HistoryValues",
-                history_values,
-            )
-            if not save_ok:
-                logger.error("Failed to save HistoryValues.")
-                result = False
-            else:
-                logger.debug(f"Saved HistoryValues. Before {self.save_charge_details_last['history_values']}, after {history_values}")
-                self.save_charge_details_last["history_values"] = history_values
-
-        return result
-
-    def telemetry_upload(self) -> None:
-        """
-        Check if telemetry should be uploaded
-        """
-        if utils.TELEMETRY:
-            # postpone the upload until the battery data is valid (cell count known and plausible)
-            cell_count = self.battery.cell_count
-            if not isinstance(cell_count, int) or not (3 <= cell_count <= 127):
-                return
-
-            # check if telemetry should be uploaded
-            if not self.telemetry_upload_running and self.telemetry_upload_last + self.telemetry_upload_interval < int(time()):
-                self.telemetry_upload_thread = threading.Thread(target=self.telemetry_upload_async)
-                self.telemetry_upload_thread.start()
-
-    def telemetry_upload_async(self) -> None:
-        """
-        Run telemetry upload in a separate thread
-        """
-        # re-check, the value may have changed since telemetry_upload() ran
-        cell_count = self.battery.cell_count
-        if not isinstance(cell_count, int) or not (3 <= cell_count <= 127):
-            return
-
-        self.telemetry_upload_running = True
-
-        # logger.info("Uploading telemetry data")
-
-        # assemble the data to be uploaded
-        data = {
-            "vrm_id": get_vrm_portal_id(),
-            "venus_os_version": utils.get_venus_os_version(),
-            "gx_device_type": utils.get_venus_os_device_type(),
-            "driver_version": utils.DRIVER_VERSION,
-            "device_instance": self.instance,
-            "bms_type": self.battery.type,
-            "cell_count": cell_count,
-            "connection_type": self.battery.connection_name(),
-            "driver_runtime": int(time()) - self.battery.start_time,
-            "error_code": (self.battery.error_code if self.battery.error_code is not None else 0),
-        }
-
-        # post data to the server as json
-        try:
-            response = requests.post(
-                "https://github.md0.eu/venus-os_dbus-serialbattery/telemetry.php",
-                data=data,
-                timeout=60,
-                # verify=False,
-            )
-            response.raise_for_status()
-
-            self.telemetry_upload_error_count = 0
-            self.telemetry_upload_last = int(time())
-
-            # logger.info(f"Telemetry uploaded: {response.text}")
-
-        except Exception:
-            self.telemetry_upload_error_count += 1
-
-            """
-            (
-                exception_type,
-                exception_object,
-                exception_traceback,
-            ) = sys.exc_info()
-            file = exception_traceback.tb_frame.f_code.co_filename
-            line = exception_traceback.tb_lineno
-            logger.error(
-                "Non blocking exception occurred: "
-                + f"{repr(exception_object)} of type {exception_type} in {file} line #{line}"
-            )
-            """
-
-            if self.telemetry_upload_error_count >= 5:
-                self.telemetry_upload_error_count = 0
-                self.telemetry_upload_last = int(time())
-
-                # logger.error(
-                #     "Failed to upload telemetry 5 times."
-                #     + f"Retry on next interval in {self.telemetry_upload_interval} s."
-                # )
-            else:
-
-                # Check if the main thread is still alive
-                #
-                main_thread = threading.main_thread()
-
-                # Wait 59 minutes before retrying
-                sleep_time = 60 * 59
-                sleep_count = 0
-
-                while main_thread.is_alive() and sleep_count < sleep_time:
-                    # wait 14 minutes before retrying, 1 minute request timeout, 14 minutes sleep
-                    sleep(1)
-                    sleep_count += 1
-
-        self.telemetry_upload_running = False

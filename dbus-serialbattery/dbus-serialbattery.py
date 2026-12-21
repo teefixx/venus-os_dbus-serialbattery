@@ -14,9 +14,6 @@ from utils import (
     BMS_TYPE,
     DRIVER_VERSION,
     EXCLUDED_DEVICES,
-    EXTERNAL_SENSOR_DBUS_DEVICE,
-    EXTERNAL_SENSOR_DBUS_PATH_CURRENT,
-    EXTERNAL_SENSOR_DBUS_PATH_SOC,
     get_venus_os_version,
     get_venus_os_image_type,
     get_venus_os_device_type,
@@ -110,18 +107,11 @@ def main():
             logger.error(f">>> Problem with battery set up at {port}" + (" and this bus address: " + ", ".join(BATTERY_ADDRESSES) if BATTERY_ADDRESSES else ""))
             exit_driver(None, None, 1)
 
-        # Calculate the initial values for the battery
-        battery[key_address].set_calculated_data()
-
     interval_ms = max(1, int(POLL_INTERVAL if POLL_INTERVAL is not None else next(iter(battery.values())).poll_interval))
     for device in battery.values():
         device.poll_interval = interval_ms
     logger.info("Daly polling interval: %d ms", interval_ms)
     GLib.timeout_add(interval_ms, poll_battery, mainloop, helper, interval_ms)
-
-    # print log at this point, else not all data is correctly populated
-    for key_address in battery:
-        battery[key_address].log_settings()
 
     # check config, if there are any invalid values trigger "settings incorrect" error
     # and set the battery in error state to prevent chargin/discharging
@@ -129,11 +119,6 @@ def main():
         for key_address in battery:
             battery[key_address].state = 10
             battery[key_address].error_code = 119
-
-    # check, if external current sensor should be used
-    if EXTERNAL_SENSOR_DBUS_DEVICE is not None and (EXTERNAL_SENSOR_DBUS_PATH_CURRENT is not None or EXTERNAL_SENSOR_DBUS_PATH_SOC is not None):
-        for key_address in battery:
-            battery[key_address].setup_external_sensor()
 
     # Run the main loop
     try:

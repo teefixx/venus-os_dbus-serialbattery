@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 # Standard library imports
-import bisect
 import configparser
 import json
 import logging
@@ -22,18 +21,6 @@ DRIVER_VERSION: str = "2.1.20260729dev"
 current version of the driver
 """
 
-ZERO_CHAR: str = chr(48)
-"""
-number zero (`0`)
-"""
-
-DEGREE_SIGN: str = "\N{DEGREE SIGN}"
-"""
-degree sign (`°`)
-"""
-
-
-# LOGGING
 logging.basicConfig()
 logger = logging.getLogger("SerialBattery")
 
@@ -86,12 +73,39 @@ custom_config.optionxform = str
 default_config.read(default_config_file_path)
 custom_config.read(custom_config_file_path)
 
+# Accept known upstream keys in existing config.ini files without loading their values.
+_IGNORED_KEYS = frozenset(
+    """
+AUTO_RESET_SOC BATTERY_CAPACITY BLUETOOTH_BMS BLUETOOTH_FORCE_RESET_BLE_STACK BLUETOOTH_USE_POLLING BLUETOOTH_USE_USB
+CAN_PORT CCCM_CV_ENABLE CCCM_SOC_ENABLE CCCM_T_ENABLE CCCM_T_MOSFET_ENABLE CCL_RECOVERY_HOLD_SEC
+CCL_RECOVERY_RATE_A_PER_SEC CELL_VOLTAGES_WHILE_CHARGING CELL_VOLTAGES_WHILE_DISCHARGING
+CHARGE_CURRENT_RECOVERY_THRESHOLD_PERCENT CHARGE_MODE CURRENT_MEASURED_BY_USER CURRENT_REPORTED_BY_BMS CVCM_ENABLE
+CVL_CONTROLLER_MODE CVL_ICONTROLLER_FACTOR CVL_RECALCULATION_EVERY CVL_RECALCULATION_ON_MAX_PERCENTAGE_CHANGE
+CVL_RECOVERY_HOLD_SEC CVL_RECOVERY_RATE_V_PER_SEC DCCM_CV_ENABLE DCCM_SOC_ENABLE DCCM_T_ENABLE DCCM_T_MOSFET_ENABLE
+DCL_RECOVERY_HOLD_SEC DCL_RECOVERY_RATE_A_PER_SEC DISCHARGE_CURRENT_RECOVERY_THRESHOLD_PERCENT
+EXTERNAL_SENSOR_DBUS_DEVICE EXTERNAL_SENSOR_DBUS_PATH_CURRENT EXTERNAL_SENSOR_DBUS_PATH_SOC FLOAT_CELL_VOLTAGE
+GREENMETER_ADDRESS GUI_PARAMETERS_SHOW_ADDITIONAL_INFO HISTORY_ENABLE LIPRO_CELL_COUNT LIPRO_END_ADDRESS
+LIPRO_START_ADDRESS MAX_BATTERY_CHARGE_CURRENT MAX_BATTERY_DISCHARGE_CURRENT MAX_CHARGE_CURRENT_CV_FRACTION
+MAX_CHARGE_CURRENT_SOC_FRACTION MAX_CHARGE_CURRENT_T_FRACTION MAX_CHARGE_CURRENT_T_MOSFET_FRACTION
+MAX_DISCHARGE_CURRENT_CV_FRACTION MAX_DISCHARGE_CURRENT_SOC_FRACTION MAX_DISCHARGE_CURRENT_T_FRACTION
+MAX_DISCHARGE_CURRENT_T_MOSFET_FRACTION MIDPOINT_ENABLE MOSFET_TEMPERATURES_WHILE_CHARGING
+MOSFET_TEMPERATURES_WHILE_DISCHARGING MQTT_BROKER_ADDRESS MQTT_BROKER_PORT MQTT_PASSWORD MQTT_TLS_ENABLED
+MQTT_TLS_INSECURE MQTT_TLS_PATH_TO_CA MQTT_TOPIC MQTT_USERNAME SOC_CALCULATION SOC_LOW_ALARM SOC_LOW_WARNING
+SOC_RESET_AFTER_DAYS SOC_RESET_CELL_VOLTAGE SOC_WHILE_CHARGING SOC_WHILE_DISCHARGING SWITCH_TO_BULK_CELL_VOLTAGE_DIFF
+SWITCH_TO_BULK_SOC_THRESHOLD SWITCH_TO_FLOAT_CELL_VOLTAGE_DEVIATION SWITCH_TO_FLOAT_CELL_VOLTAGE_DIFF
+SWITCH_TO_FLOAT_WAIT_FOR_SEC TELEMETRY TEMPERATURES_WHILE_CHARGING TEMPERATURES_WHILE_DISCHARGING TEMPERATURE_1_ADJUST
+TEMPERATURE_2_ADJUST TEMPERATURE_3_ADJUST TEMPERATURE_3_NAME TEMPERATURE_4_ADJUST TEMPERATURE_4_NAME
+TEMPERATURE_MOS_ADJUST TEMPERATURE_SOURCE_BATTERY TIME_TO_GO_ENABLE TIME_TO_SOC_INC_FROM TIME_TO_SOC_POINTS
+TIME_TO_SOC_RECALCULATE_EVERY TIME_TO_SOC_VALUE_TYPE UBMS_CAN_MODULE_PARALLEL UBMS_CAN_MODULE_SERIES
+UP16S_REQUIRE_DIRECT_CONNECTION USE_BMS_DVCC_VALUES VOLTAGE_DROP
+""".split()
+)
 for section in custom_config.sections() + ["DEFAULT"]:
     if section not in default_config.sections() + ["DEFAULT"]:
         errors_in_config.append(f'Section "{section}" in config.ini is not valid.')
     else:
         for option in custom_config[section]:
-            if option not in default_config[section]:
+            if option not in default_config[section] and option not in _IGNORED_KEYS:
                 errors_in_config.append(f'Option "{option}" in config.ini is not valid.')
 
 # Free up memory
@@ -182,81 +196,9 @@ def check_config_issue(condition: bool, message: str):
         errors_in_config.append(f"{message}")
 
 
-# SAVE CONFIG VALUES to constants
-# --------- Battery Current Limits ---------
-MAX_BATTERY_CHARGE_CURRENT: float = get_float_from_config("DEFAULT", "MAX_BATTERY_CHARGE_CURRENT")
-"""
-Defines the maximum charge current that the battery can accept.
-"""
-MAX_BATTERY_DISCHARGE_CURRENT: float = get_float_from_config("DEFAULT", "MAX_BATTERY_DISCHARGE_CURRENT")
-"""
-Defines the maximum discharge current that the battery can deliver.
-"""
-
-# --------- Cell Voltages ---------
+# Voltage thresholds apply only to serial validation and outage handling.
 MIN_CELL_VOLTAGE: float = get_float_from_config("DEFAULT", "MIN_CELL_VOLTAGE")
-"""
-Defines the minimum cell voltage that the battery can have.
-Used for:
-- Limit CVL range
-- SoC calculation (if enabled)
-"""
 MAX_CELL_VOLTAGE: float = get_float_from_config("DEFAULT", "MAX_CELL_VOLTAGE")
-"""
-Defines the maximum cell voltage that the battery can have.
-Used for:
-- Limit CVL range
-- SoC calculation (if enabled)
-"""
-FLOAT_CELL_VOLTAGE: float = get_float_from_config("DEFAULT", "FLOAT_CELL_VOLTAGE")
-"""
-Defines the cell voltage that the battery should have when it is fully charged.
-"""
-
-# make some checks for most common misconfigurations
-if FLOAT_CELL_VOLTAGE > MAX_CELL_VOLTAGE:
-    check_config_issue(
-        True,
-        f"FLOAT_CELL_VOLTAGE ({FLOAT_CELL_VOLTAGE} V) is greater than MAX_CELL_VOLTAGE ({MAX_CELL_VOLTAGE} V). "
-        + "To ensure that the driver still works correctly, FLOAT_CELL_VOLTAGE was set to MAX_CELL_VOLTAGE. Please check the configuration.",
-    )
-    FLOAT_CELL_VOLTAGE = MAX_CELL_VOLTAGE
-elif FLOAT_CELL_VOLTAGE < MIN_CELL_VOLTAGE:
-    check_config_issue(
-        True,
-        "FLOAT_CELL_VOLTAGE ({FLOAT_CELL_VOLTAGE} V) is less than MIN_CELL_VOLTAGE ({MIN_CELL_VOLTAGE} V). "
-        + "To ensure that the driver still works correctly, FLOAT_CELL_VOLTAGE was set to MIN_CELL_VOLTAGE. Please check the configuration.",
-    )
-    FLOAT_CELL_VOLTAGE = MIN_CELL_VOLTAGE
-
-
-# --------- SoC Reset Voltage (must match BMS settings) ---------
-SOC_RESET_CELL_VOLTAGE: float = get_float_from_config("DEFAULT", "SOC_RESET_CELL_VOLTAGE")
-SOC_RESET_AFTER_DAYS: Union[int, bool] = get_int_from_config("DEFAULT", "SOC_RESET_AFTER_DAYS") if config["DEFAULT"]["SOC_RESET_AFTER_DAYS"] != "" else False
-
-# make some checks for most common misconfigurations
-if SOC_RESET_AFTER_DAYS and SOC_RESET_CELL_VOLTAGE < MAX_CELL_VOLTAGE:
-    check_config_issue(
-        True,
-        f"SOC_RESET_CELL_VOLTAGE ({SOC_RESET_CELL_VOLTAGE} V) is less than MAX_CELL_VOLTAGE ({MAX_CELL_VOLTAGE} V). "
-        "To ensure that the driver still works correctly, SOC_RESET_CELL_VOLTAGE was set to MAX_CELL_VOLTAGE. Please check the configuration.",
-    )
-    SOC_RESET_CELL_VOLTAGE = MAX_CELL_VOLTAGE
-
-
-# --------- SoC Calculation ---------
-SOC_CALCULATION: bool = get_bool_from_config("DEFAULT", "SOC_CALCULATION")
-
-# --------- Current correction --------
-CURRENT_REPORTED_BY_BMS: list = get_list_from_config("DEFAULT", "CURRENT_REPORTED_BY_BMS", float)
-CURRENT_MEASURED_BY_USER: list = get_list_from_config("DEFAULT", "CURRENT_MEASURED_BY_USER", float)
-
-# check if lists are different
-# this allows to calculate linear relationship between the two lists only if needed
-CURRENT_CORRECTION: bool = CURRENT_REPORTED_BY_BMS != CURRENT_MEASURED_BY_USER
-
-
-# --------- Daisy Chain Configuration (Multiple BMS on one cable) ---------
 BATTERY_ADDRESSES: list = get_list_from_config("DEFAULT", "BATTERY_ADDRESSES", str)
 
 # --------- BMS Disconnect Behavior ---------
@@ -295,233 +237,6 @@ if not BLOCK_ON_DISCONNECT:
 
 # --------- BMS Cable Alarm ---------
 BMS_CABLE_ALARM: bool = get_bool_from_config("DEFAULT", "BMS_CABLE_ALARM")
-
-
-# --------- External Sensor for Current and/or SoC ---------
-EXTERNAL_SENSOR_DBUS_DEVICE: Union[str, None] = config["DEFAULT"]["EXTERNAL_SENSOR_DBUS_DEVICE"] or None
-EXTERNAL_SENSOR_DBUS_PATH_CURRENT: Union[str, None] = config["DEFAULT"]["EXTERNAL_SENSOR_DBUS_PATH_CURRENT"] or None
-EXTERNAL_SENSOR_DBUS_PATH_SOC: Union[str, None] = config["DEFAULT"]["EXTERNAL_SENSOR_DBUS_PATH_SOC"] or None
-
-
-# Common configuration checks
-check_config_issue(
-    SOC_CALCULATION and EXTERNAL_SENSOR_DBUS_PATH_SOC is not None,
-    "SOC_CALCULATION and EXTERNAL_SENSOR_DBUS_PATH_SOC are both enabled. This will lead to a conflict. Please disable one of them in the configuration.",
-)
-
-
-# --------- Charge mode ---------
-CHARGE_MODE: int = get_int_from_config("DEFAULT", "CHARGE_MODE")
-CVL_RECALCULATION_EVERY: int = get_int_from_config("DEFAULT", "CVL_RECALCULATION_EVERY")
-CVL_RECALCULATION_ON_MAX_PERCENTAGE_CHANGE: int = get_int_from_config("DEFAULT", "CVL_RECALCULATION_ON_MAX_PERCENTAGE_CHANGE")
-CVL_RECOVERY_HOLD_SEC: int = get_int_from_config("DEFAULT", "CVL_RECOVERY_HOLD_SEC")
-CVL_RECOVERY_RATE_V_PER_SEC: float = get_float_from_config("DEFAULT", "CVL_RECOVERY_RATE_V_PER_SEC")
-
-
-# --------- Charge Voltage Limitation (affecting CVL) ---------
-CVCM_ENABLE: bool = get_bool_from_config("DEFAULT", "CVCM_ENABLE")
-"""
-Charge voltage control management
-
-Limits max charging voltage (CVL). Switch from max to float voltage and back.
-"""
-SWITCH_TO_FLOAT_WAIT_FOR_SEC: int = get_int_from_config("DEFAULT", "SWITCH_TO_FLOAT_WAIT_FOR_SEC", 0)
-SWITCH_TO_FLOAT_CELL_VOLTAGE_DIFF: float = get_float_from_config("DEFAULT", "SWITCH_TO_FLOAT_CELL_VOLTAGE_DIFF", 10)
-SWITCH_TO_FLOAT_CELL_VOLTAGE_DEVIATION: float = get_float_from_config("DEFAULT", "SWITCH_TO_FLOAT_CELL_VOLTAGE_DEVIATION", 0)
-
-SWITCH_TO_BULK_SOC_THRESHOLD: int = get_int_from_config("DEFAULT", "SWITCH_TO_BULK_SOC_THRESHOLD", 0)
-SWITCH_TO_BULK_CELL_VOLTAGE_DIFF: float = get_float_from_config("DEFAULT", "SWITCH_TO_BULK_CELL_VOLTAGE_DIFF", 10)
-
-
-# Common configuration checks
-if SWITCH_TO_BULK_SOC_THRESHOLD <= 0 and SWITCH_TO_BULK_CELL_VOLTAGE_DIFF >= 0.101:
-    logger.warning(
-        "Your current configuration very likely prevents the switch from FLOAT to BULK."
-        f"SWITCH_TO_BULK_SOC_THRESHOLD is set to {SWITCH_TO_BULK_SOC_THRESHOLD} and "
-        f"SWITCH_TO_BULK_CELL_VOLTAGE_DIFF is set to {SWITCH_TO_BULK_CELL_VOLTAGE_DIFF}."
-    )
-    logger.warning("Please check the configuration and adjust the values accordingly.")
-
-
-# --------- Cell Voltage Limitation (affecting CVL) ---------
-CVL_CONTROLLER_MODE: int = get_int_from_config("DEFAULT", "CVL_CONTROLLER_MODE")
-CVL_ICONTROLLER_FACTOR: float = get_float_from_config("DEFAULT", "CVL_ICONTROLLER_FACTOR")
-
-
-# --------- Cell Voltage Current Limitation (affecting CCL/DCL) ---------
-CCCM_CV_ENABLE: bool = get_bool_from_config("DEFAULT", "CCCM_CV_ENABLE")
-"""
-Charge current control management referring to cell-voltage
-"""
-DCCM_CV_ENABLE: bool = get_bool_from_config("DEFAULT", "DCCM_CV_ENABLE")
-"""
-Discharge current control management referring to cell-voltage
-"""
-CELL_VOLTAGES_WHILE_CHARGING: List[float] = get_list_from_config("DEFAULT", "CELL_VOLTAGES_WHILE_CHARGING", float)
-MAX_CHARGE_CURRENT_CV: List[float] = get_list_from_config("DEFAULT", "MAX_CHARGE_CURRENT_CV_FRACTION", lambda v: MAX_BATTERY_CHARGE_CURRENT * float(v))
-
-
-# Common configuration checks
-check_config_issue(
-    CELL_VOLTAGES_WHILE_CHARGING[0] < MAX_CELL_VOLTAGE and MAX_CHARGE_CURRENT_CV[0] == 0,
-    f"Maximum value of CELL_VOLTAGES_WHILE_CHARGING ({CELL_VOLTAGES_WHILE_CHARGING[0]} V) is lower than MAX_CELL_VOLTAGE ({MAX_CELL_VOLTAGE} V). "
-    "MAX_CELL_VOLTAGE will never be reached this way and battery will not change to float. Please check the configuration.",
-)
-
-check_config_issue(
-    SOC_RESET_AFTER_DAYS and CELL_VOLTAGES_WHILE_CHARGING[0] < SOC_RESET_CELL_VOLTAGE and MAX_CHARGE_CURRENT_CV[0] == 0,
-    f"Maximum value of CELL_VOLTAGES_WHILE_CHARGING ({CELL_VOLTAGES_WHILE_CHARGING[0]} V) is lower than SOC_RESET_CELL_VOLTAGE ({SOC_RESET_CELL_VOLTAGE} V). "
-    "SOC_RESET_CELL_VOLTAGE will never be reached this way and battery will not change to float. Please check the configuration.",
-)
-
-check_config_issue(
-    MAX_BATTERY_CHARGE_CURRENT not in MAX_CHARGE_CURRENT_CV,
-    f"In MAX_CHARGE_CURRENT_CV_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_CHARGE_CURRENT_CV_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum charge current. Please check the configuration.",
-)
-
-CELL_VOLTAGES_WHILE_DISCHARGING: List[float] = get_list_from_config("DEFAULT", "CELL_VOLTAGES_WHILE_DISCHARGING", float)
-MAX_DISCHARGE_CURRENT_CV: List[float] = get_list_from_config("DEFAULT", "MAX_DISCHARGE_CURRENT_CV_FRACTION", lambda v: MAX_BATTERY_DISCHARGE_CURRENT * float(v))
-
-check_config_issue(
-    CELL_VOLTAGES_WHILE_DISCHARGING[0] > MIN_CELL_VOLTAGE and MAX_DISCHARGE_CURRENT_CV[0] == 0,
-    f"Minimum value of CELL_VOLTAGES_WHILE_DISCHARGING ({CELL_VOLTAGES_WHILE_DISCHARGING[0]} V) is higher than MIN_CELL_VOLTAGE ({MIN_CELL_VOLTAGE} V). "
-    "MIN_CELL_VOLTAGE will never be reached this way. Please check the configuration.",
-)
-
-check_config_issue(
-    MAX_BATTERY_DISCHARGE_CURRENT not in MAX_DISCHARGE_CURRENT_CV,
-    f"In MAX_DISCHARGE_CURRENT_CV_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_DISCHARGE_CURRENT_CV_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum discharge current. Please check the configuration.",
-)
-
-# --------- Temperature Limitation (affecting CCL/DCL) ---------
-CCCM_T_ENABLE: bool = get_bool_from_config("DEFAULT", "CCCM_T_ENABLE")
-"""
-Charge current control management referring to temperature
-"""
-DCCM_T_ENABLE: bool = get_bool_from_config("DEFAULT", "DCCM_T_ENABLE")
-"""
-Discharge current control management referring to temperature
-"""
-TEMPERATURES_WHILE_CHARGING: List[float] = get_list_from_config("DEFAULT", "TEMPERATURES_WHILE_CHARGING", float)
-MAX_CHARGE_CURRENT_T: List[float] = get_list_from_config("DEFAULT", "MAX_CHARGE_CURRENT_T_FRACTION", lambda v: MAX_BATTERY_CHARGE_CURRENT * float(v))
-
-check_config_issue(
-    MAX_BATTERY_CHARGE_CURRENT not in MAX_CHARGE_CURRENT_T,
-    f"In MAX_CHARGE_CURRENT_T_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_CHARGE_CURRENT_T_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum charge current. Please check the configuration.",
-)
-
-TEMPERATURES_WHILE_DISCHARGING: List[float] = get_list_from_config("DEFAULT", "TEMPERATURES_WHILE_DISCHARGING", float)
-MAX_DISCHARGE_CURRENT_T: List[float] = get_list_from_config("DEFAULT", "MAX_DISCHARGE_CURRENT_T_FRACTION", lambda v: MAX_BATTERY_DISCHARGE_CURRENT * float(v))
-
-check_config_issue(
-    MAX_BATTERY_DISCHARGE_CURRENT not in MAX_DISCHARGE_CURRENT_T,
-    f"In MAX_DISCHARGE_CURRENT_T_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_DISCHARGE_CURRENT_T_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum discharge current. Please check the configuration.",
-)
-
-# --------- MOSFET Temperature Current Limitation (affecting CCL/DCL) ---------
-CCCM_T_MOSFET_ENABLE: bool = get_bool_from_config("DEFAULT", "CCCM_T_MOSFET_ENABLE")
-"""
-Charge current control management referring to MOSFET temperature
-"""
-DCCM_T_MOSFET_ENABLE: bool = get_bool_from_config("DEFAULT", "DCCM_T_MOSFET_ENABLE")
-"""
-Discharge current control management referring to MOSFET temperature
-"""
-MOSFET_TEMPERATURES_WHILE_CHARGING: List[float] = get_list_from_config("DEFAULT", "MOSFET_TEMPERATURES_WHILE_CHARGING", float)
-MAX_CHARGE_CURRENT_T_MOSFET: List[float] = get_list_from_config(
-    "DEFAULT", "MAX_CHARGE_CURRENT_T_MOSFET_FRACTION", lambda v: MAX_BATTERY_CHARGE_CURRENT * float(v)
-)
-
-check_config_issue(
-    MAX_BATTERY_CHARGE_CURRENT not in MAX_CHARGE_CURRENT_T_MOSFET,
-    f"In MAX_CHARGE_CURRENT_T_MOSFET_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_CHARGE_CURRENT_T_MOSFET_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum charge current. Please check the configuration.",
-)
-
-MOSFET_TEMPERATURES_WHILE_DISCHARGING: List[float] = get_list_from_config("DEFAULT", "MOSFET_TEMPERATURES_WHILE_DISCHARGING", float)
-MAX_DISCHARGE_CURRENT_T_MOSFET: List[float] = get_list_from_config(
-    "DEFAULT", "MAX_DISCHARGE_CURRENT_T_MOSFET_FRACTION", lambda v: MAX_BATTERY_DISCHARGE_CURRENT * float(v)
-)
-
-check_config_issue(
-    MAX_BATTERY_DISCHARGE_CURRENT not in MAX_DISCHARGE_CURRENT_T_MOSFET,
-    f"In MAX_DISCHARGE_CURRENT_T_MOSFET_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_DISCHARGE_CURRENT_T_MOSFET_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum discharge current. Please check the configuration.",
-)
-
-# --------- SoC Limitation (affecting CCL/DCL) ---------
-CCCM_SOC_ENABLE: bool = get_bool_from_config("DEFAULT", "CCCM_SOC_ENABLE")
-"""
-Charge current control management referring to SoC
-"""
-DCCM_SOC_ENABLE: bool = get_bool_from_config("DEFAULT", "DCCM_SOC_ENABLE")
-"""
-Discharge current control management referring to SoC
-"""
-SOC_WHILE_CHARGING: List[float] = get_list_from_config("DEFAULT", "SOC_WHILE_CHARGING", float)
-MAX_CHARGE_CURRENT_SOC: List[float] = get_list_from_config("DEFAULT", "MAX_CHARGE_CURRENT_SOC_FRACTION", lambda v: MAX_BATTERY_CHARGE_CURRENT * float(v))
-
-check_config_issue(
-    MAX_BATTERY_CHARGE_CURRENT not in MAX_CHARGE_CURRENT_SOC,
-    f"In MAX_CHARGE_CURRENT_SOC_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_CHARGE_CURRENT_SOC_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum charge current. Please check the configuration.",
-)
-
-SOC_WHILE_DISCHARGING: List[float] = get_list_from_config("DEFAULT", "SOC_WHILE_DISCHARGING", float)
-MAX_DISCHARGE_CURRENT_SOC: List[float] = get_list_from_config(
-    "DEFAULT", "MAX_DISCHARGE_CURRENT_SOC_FRACTION", lambda v: MAX_BATTERY_DISCHARGE_CURRENT * float(v)
-)
-
-check_config_issue(
-    MAX_BATTERY_DISCHARGE_CURRENT not in MAX_DISCHARGE_CURRENT_SOC,
-    f"In MAX_DISCHARGE_CURRENT_SOC_FRACTION ({', '.join(map(str, get_list_from_config('DEFAULT', 'MAX_DISCHARGE_CURRENT_SOC_FRACTION', float)))}) "
-    "there is no value set to 1. This means that the battery will never use the maximum discharge current. Please check the configuration.",
-)
-
-
-# --------- CCL/DCL Recovery Threshold ---------
-CHARGE_CURRENT_RECOVERY_THRESHOLD_PERCENT: float = get_float_from_config("DEFAULT", "CHARGE_CURRENT_RECOVERY_THRESHOLD_PERCENT")
-"""
-Defines the percentage of the maximum charge current that the battery has to reach to recover from a limitation.
-"""
-DISCHARGE_CURRENT_RECOVERY_THRESHOLD_PERCENT: float = get_float_from_config("DEFAULT", "DISCHARGE_CURRENT_RECOVERY_THRESHOLD_PERCENT")
-"""
-Defines the percentage of the maximum discharge current that the battery has to reach to recover from a limitation.
-"""
-CCL_RECOVERY_HOLD_SEC: int = get_int_from_config("DEFAULT", "CCL_RECOVERY_HOLD_SEC")
-"""
-Seconds to hold CCL steady after a recovery condition is detected, before ramping begins.
-"""
-CCL_RECOVERY_RATE_A_PER_SEC: float = get_float_from_config("DEFAULT", "CCL_RECOVERY_RATE_A_PER_SEC")
-"""
-Ramp rate in A/s for charge current recovery. Set to 0 for instant recovery (old behavior).
-"""
-DCL_RECOVERY_HOLD_SEC: int = get_int_from_config("DEFAULT", "DCL_RECOVERY_HOLD_SEC")
-"""
-Seconds to hold DCL steady after a recovery condition is detected, before ramping begins.
-"""
-DCL_RECOVERY_RATE_A_PER_SEC: float = get_float_from_config("DEFAULT", "DCL_RECOVERY_RATE_A_PER_SEC")
-"""
-Ramp rate in A/s for discharge current recovery. Set to 0 for instant recovery (old behavior).
-"""
-
-
-# --------- Time-To-Go ---------
-TIME_TO_GO_ENABLE: bool = get_bool_from_config("DEFAULT", "TIME_TO_GO_ENABLE")
-
-# --------- Time-To-Soc ---------
-TIME_TO_SOC_POINTS: List[int] = get_list_from_config("DEFAULT", "TIME_TO_SOC_POINTS", int)
-TIME_TO_SOC_VALUE_TYPE: int = get_int_from_config("DEFAULT", "TIME_TO_SOC_VALUE_TYPE")
-TIME_TO_SOC_RECALCULATE_EVERY: int = max(get_int_from_config("DEFAULT", "TIME_TO_SOC_RECALCULATE_EVERY"), 5)
-TIME_TO_SOC_INC_FROM: bool = get_bool_from_config("DEFAULT", "TIME_TO_SOC_INC_FROM")
-
-# --------- History ---------
-HISTORY_ENABLE: bool = get_bool_from_config("DEFAULT", "HISTORY_ENABLE")
-
 # --------- Additional settings ---------
 BMS_TYPE: List[str] = get_list_from_config("DEFAULT", "BMS_TYPE", str)
 EXCLUDED_DEVICES: List[str] = get_list_from_config("DEFAULT", "EXCLUDED_DEVICES", str)
@@ -532,39 +247,9 @@ Poll interval in milliseconds
 PUBLISH_CONFIG_VALUES: bool = get_bool_from_config("DEFAULT", "PUBLISH_CONFIG_VALUES")
 PUBLISH_BATTERY_DATA_AS_JSON: bool = get_bool_from_config("DEFAULT", "PUBLISH_BATTERY_DATA_AS_JSON")
 BATTERY_CELL_DATA_FORMAT: int = get_int_from_config("DEFAULT", "BATTERY_CELL_DATA_FORMAT")
-MIDPOINT_ENABLE: bool = get_bool_from_config("DEFAULT", "MIDPOINT_ENABLE")
-TEMPERATURE_SOURCE_BATTERY: List[int] = get_list_from_config("DEFAULT", "TEMPERATURE_SOURCE_BATTERY", int)
 TEMPERATURE_1_NAME: str = config["DEFAULT"]["TEMPERATURE_1_NAME"]
 TEMPERATURE_2_NAME: str = config["DEFAULT"]["TEMPERATURE_2_NAME"]
-TEMPERATURE_3_NAME: str = config["DEFAULT"]["TEMPERATURE_3_NAME"]
-TEMPERATURE_4_NAME: str = config["DEFAULT"]["TEMPERATURE_4_NAME"]
-TEMPERATURE_NAMES: dict = {
-    1: config["DEFAULT"]["TEMPERATURE_1_NAME"],
-    2: config["DEFAULT"]["TEMPERATURE_2_NAME"],
-    3: config["DEFAULT"]["TEMPERATURE_3_NAME"],
-    4: config["DEFAULT"]["TEMPERATURE_4_NAME"],
-}
-TEMPERATURE_1_ADJUST: List[float] = get_list_from_config("DEFAULT", "TEMPERATURE_1_ADJUST", float)
-TEMPERATURE_2_ADJUST: List[float] = get_list_from_config("DEFAULT", "TEMPERATURE_2_ADJUST", float)
-TEMPERATURE_3_ADJUST: List[float] = get_list_from_config("DEFAULT", "TEMPERATURE_3_ADJUST", float)
-TEMPERATURE_4_ADJUST: List[float] = get_list_from_config("DEFAULT", "TEMPERATURE_4_ADJUST", float)
-TEMPERATURE_MOS_ADJUST: List[float] = get_list_from_config("DEFAULT", "TEMPERATURE_MOS_ADJUST", float)
-GUI_PARAMETERS_SHOW_ADDITIONAL_INFO: bool = get_bool_from_config("DEFAULT", "GUI_PARAMETERS_SHOW_ADDITIONAL_INFO")
-TELEMETRY: bool = get_bool_from_config("DEFAULT", "TELEMETRY")
-
-
-# --------- Voltage drop ---------
-VOLTAGE_DROP: float = get_float_from_config("DEFAULT", "VOLTAGE_DROP")
-
-# --------- BMS specific settings ---------
 USE_PORT_AS_UNIQUE_ID: bool = get_bool_from_config("DEFAULT", "USE_PORT_AS_UNIQUE_ID")
-BATTERY_CAPACITY: float = get_float_from_config("DEFAULT", "BATTERY_CAPACITY")
-AUTO_RESET_SOC: bool = get_bool_from_config("DEFAULT", "AUTO_RESET_SOC")
-USE_BMS_DVCC_VALUES: bool = get_bool_from_config("DEFAULT", "USE_BMS_DVCC_VALUES")
-
-# Fallback threshold for Time-to-Go
-SOC_LOW_WARNING: float = get_float_from_config("DEFAULT", "SOC_LOW_WARNING")
-# -- Daly settings
 INVERT_CURRENT_MEASUREMENT: int = get_int_from_config("DEFAULT", "INVERT_CURRENT_MEASUREMENT")
 
 # --------- Raw BMS data capture (for troubleshooting) ---------
@@ -573,100 +258,10 @@ CAPTURE_RAW_DATA_MAX_SIZE_MB: int = get_int_from_config("DEFAULT", "BMS_CAPTURE_
 CAPTURE_RAW_DATA_BACKUP_COUNT: int = get_int_from_config("DEFAULT", "BMS_CAPTURE_RAW_DATA_BACKUP_COUNT", 3)
 
 
-# FUNCTIONS
-def constrain(val: float, min_val: float, max_val: float) -> float:
-    """
-    Constrain a value between a minimum and maximum value.
-
-    :param val: Value to constrain
-    :param min_val: Minimum value
-    :param max_val: Maximum value
-    :return: Constrained value
-    """
-    if min_val > max_val:
-        min_val, max_val = max_val, min_val
-    return min(max_val, max(min_val, val))
-
-
-def map_range(in_value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
-    """
-    Map a value from one range to another.
-
-    :param in_value: Input value
-    :param in_min: Minimum value of the input range
-    :param in_max: Maximum value of the input range
-    :param out_min: Minimum value of the output range
-    :param out_max: Maximum value of the output range
-    :return: Mapped value
-    """
-    return out_min + (((in_value - in_min) / (in_max - in_min)) * (out_max - out_min))
-
-
-def map_range_constrain(in_value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
-    """
-    Map a value from one range to another and constrain it between the output range.
-
-    :param in_value: Input value
-    :param in_min: Minimum value of the input range
-    :param in_max: Maximum value of the input range
-    :param out_min: Minimum value of the output range
-    :param out_max: Maximum value of the output range
-    :return: Mapped and constrained value
-    """
-    return constrain(map_range(in_value, in_min, in_max, out_min, out_max), out_min, out_max)
-
-
-def calc_linear_relationship(in_value: float, in_array: List[float], out_array: List[float]) -> float:
-    """
-    Calculate a linear relationship between two arrays.
-
-    :param in_value: Input value
-    :param in_array: Input array
-    :param out_array: Output array
-    :return: Calculated value
-    """
-    # Change compare-direction in array
-    if in_array[0] > in_array[-1]:
-        return calc_linear_relationship(in_value, in_array[::-1], out_array[::-1])
-
-    # Handle out of bounds
-    if in_value <= in_array[0]:
-        return out_array[0]
-    if in_value >= in_array[-1]:
-        return out_array[-1]
-
-    # Calculate linear current between the setpoints
-    idx = bisect.bisect(in_array, in_value)
-    upper_in = in_array[idx - 1]
-    upper_out = out_array[idx - 1]
-    lower_in = in_array[idx]
-    lower_out = out_array[idx]
-    return map_range_constrain(in_value, lower_in, upper_in, lower_out, upper_out)
-
-
-def calc_step_relationship(in_value: float, in_array: List[float], out_array: List[float], return_lower: bool) -> float:
-    """
-    Calculate a step relationship between two arrays.
-
-    :param in_value: Input value
-    :param in_array: Input array
-    :param out_array: Output array
-    :param return_lower: Return lower value if True, else return higher value
-    :return: Calculated value
-    """
-    # Change compare-direction in array
-    if in_array[0] > in_array[-1]:
-        return calc_step_relationship(in_value, in_array[::-1], out_array[::-1], return_lower)
-
-    # Handle out of bounds
-    if in_value <= in_array[0]:
-        return out_array[0]
-    if in_value >= in_array[-1]:
-        return out_array[-1]
-
-    # Get index between the setpoints
-    idx = bisect.bisect(in_array, in_value)
-    return out_array[idx] if return_lower else out_array[idx - 1]
+check_config_issue(INVERT_CURRENT_MEASUREMENT not in (-1, 1), "Current polarity must be 1 or -1.")
+check_config_issue(not 0 < MIN_CELL_VOLTAGE < MAX_CELL_VOLTAGE, "Invalid cell validation range.")
+check_config_issue(BATTERY_CELL_DATA_FORMAT not in range(4), "Invalid cell data format.")
+check_config_issue(POLL_INTERVAL is not None and not 0 < POLL_INTERVAL < float("inf"), "Invalid polling interval.")
 
 
 def bytearray_to_string(data: bytearray) -> str:
@@ -906,18 +501,6 @@ def read_serialport_data(
     except Exception:
         logger.exception("read_serialport_data exception")
         return None
-
-
-def safe_number_format(value: float, fmt: str = "{:.2f}", default=None) -> str:
-    """
-    Format a value safely, returning a default value if the value is None.
-
-    :param value: Value to format
-    :param fmt: Format string (default: "{:.2f}")
-    :param default: Default value to return if value is None
-    :return: Formatted value or default value
-    """
-    return fmt.format(value) if value is not None else default
 
 
 def validate_config_values() -> bool:

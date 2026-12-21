@@ -96,7 +96,7 @@ staged.chmod(0o644)
 TFX_GUI
 }
 
-readonly TFX_APP=/data/apps/dbus-serialbattery-tfx
+readonly TFX_APP=/data/apps/dbus-serialbattery-tfx TFX_PROFILE=daly-rs485
 
 # Reserve a private, dated sibling without reusing a previous backup.
 tfx_backup_dir() {
@@ -237,7 +237,7 @@ tfx_first_install() (
         echo "GUI v2 plugin registered for General, Cell Voltages, Settings and Time to SoC."
     fi
     echo "TFX installed for serial discovery. No live battery check yet."
-    echo "Review battery limits in config.ini before use. Connect the Daly adapter after setup."
+    echo "No charge limits are provided. Check external control before use."
     echo "If serial-starter has not loaded the entry, use the next scheduled Venus OS restart."
 )
 
@@ -246,6 +246,7 @@ install_tfx() (
     set -e
     umask 077
     local -r app=$TFX_APP
+    echo "Daly RS485 only. This driver supplies no DVCC setpoints."
     local work source backup
     local url=https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom
     local first=0
@@ -278,7 +279,7 @@ install_tfx() (
         tar -xzf "$work/tfx.tar.gz" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
         source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
     fi
-    grep -Fxq "readonly TFX_APP=$TFX_APP" "$source/install.sh" || { echo "Incompatible TFX package." >&2; exit 1; }
+    grep -Fxq "readonly TFX_APP=$TFX_APP TFX_PROFILE=$TFX_PROFILE" "$source/install.sh" || { echo "Incompatible TFX package." >&2; exit 1; }
     for script in install enable disable restart uninstall custom-gui-install custom-gui-uninstall; do
         bash -n "$source/$script.sh"
     done
@@ -330,7 +331,7 @@ import dbus
 app, source, backup = map(Path, sys.argv[1:])
 lock = os.open(app, os.O_RDONLY)
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-files = "bms/daly.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh utils.py".split()
+files = "battery.py bms/daly.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh utils.py".split()
 
 for root in (app, source, backup):
     if (root / "bms").is_symlink():
@@ -519,8 +520,9 @@ if [ -z "$1" ]; then
                 if [[ -e "$TFX_APP" ]]; then
                     echo "Back up, update and restart Daly services one at a time."
                 else
-                    echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check battery limits before connecting."
+                    echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
                 fi
+                echo "Direct Daly measurements only. No calculated DVCC limits, power or consumed Ah."
                 read -r -p "Continue with TFX? [y/N] " answer || exit 1
                 [[ "$answer" == [Yy] ]] || exit 0
                 version=tfx

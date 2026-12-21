@@ -9,10 +9,9 @@ from utils import (
     get_connection_error_message,
     open_serial_port,
     logger,
-    SOC_CALCULATION,
-    BATTERY_CAPACITY,
     INVERT_CURRENT_MEASUREMENT,
     MIN_CELL_VOLTAGE,
+    MAX_CELL_VOLTAGE,
     capture_raw_data,
 )
 from struct import unpack_from, pack_into
@@ -42,23 +41,15 @@ class Daly(Battery):
         super(Daly, self).__init__(port, baud, address)
         self.charger_connected = None
         self.load_connected = None
-        self.address = address
-        self.cell_min_voltage = None
-        self.cell_max_voltage = None
-        self.cell_min_no = None
-        self.cell_max_no = None
         self.poll_interval = 1000
         self.type = self.BATTERYTYPE
-        self.has_settings = True
         self.soc_reset_to = 0
         self.soc_to_set = None
-        self.runtime = 0  # TROUBLESHOOTING for no reply errors
         self.trigger_force_disable_discharge = None
         self.trigger_force_disable_charge = None
         self.keep_open = True
         self._serial = None
         self._last_success = None
-        self._total_seconds = 0.0
         self._opened = False
         self.diagnostics = dict(
             SuccessfulPolls=0,
@@ -70,17 +61,9 @@ class Daly(Battery):
             Reconnects=0,
             LastSuccessAgeSeconds=-1,
             LastSuccessDurationMs=-1,
-            AveragePollMs=0,
         )
         self._next_balance = 0.0
         self._failed_cycles = 0
-        # list of available callbacks, in order to display the buttons in the GUI
-        self.callbacks_available = [
-            "callback_charging_force_off",
-            "callback_discharging_force_off",
-            "callback_soc_reset_to",
-        ]
-        self.history.exclude_values_to_calculate = ["charge_cycles"]
 
     # command bytes [StartFlag=A5][Address=40][Command=94][DataLength=8][8x fill bytes][checksum]
     # use 0xAA (or 0x55) as fill bytes to allow the daly's "weak" uart to sync better
@@ -96,7 +79,6 @@ class Daly(Battery):
     command_fet = b"\x93"  # no reply
     command_status = b"\x94"
     command_cell_volts = b"\x95"
-    command_temperature = b"\x96"
     command_cell_balance = b"\x97"  # no reply
     command_alarm = b"\x98"  # no reply
     command_disable_discharge_mos = b"\xd9"
@@ -197,10 +179,7 @@ class Daly(Battery):
         finally:
             now = monotonic()
             elapsed = now - started
-            self._total_seconds += elapsed
             stats["SuccessfulPolls" if success else "FailedPolls"] += 1
-            total = stats["SuccessfulPolls"] + stats["FailedPolls"]
-            stats["AveragePollMs"] = round(self._total_seconds * 1000 / total)
             if success:
                 self._last_success = now
                 stats["LastSuccessDurationMs"] = round(elapsed * 1000)
@@ -238,8 +217,8 @@ class Daly(Battery):
                     self.charger_connected,
                     self.load_connected,
                     state,
-                    self.history.charge_cycles,
-                ) = unpack_from(">bb??bhx", status_data)
+                    self.charge_cycles,
+                ) = unpack_from(">BB??BHx", status_data)
             except Exception:
                 return False
 
@@ -247,7 +226,7 @@ class Daly(Battery):
                 self.cell_count = cell_count
                 # D-Bus registers cell paths before the first voltage poll.
                 if len(self.cells) != self.cell_count:
-                    self.cells = [Cell(False) for _ in range(self.cell_count)]
+                    self.cells = [Cell() for _ in range(self.cell_count)]
 
                 self.hardware_version = "DalyBMS " + str(self.cell_count) + "S" + (" (" + self.production + ")" if self.production else "")
 
@@ -263,15 +242,15 @@ class Daly(Battery):
             data = self.request_data(ser, self.command_soc)
             if data is False:
                 continue
-            voltage, _, current, soc = unpack_from(">hhhh", data)
+            voltage, _, current, soc = unpack_from(">HHHH", data)
             voltage /= 10
             current = (current - self.CURRENT_ZERO_CONSTANT) / -10 * INVERT_CURRENT_MEASUREMENT
             soc /= 10
             if not (8 <= voltage <= 70 and abs(current) < 1000 and 0 <= soc <= 100):
                 continue
-            # Only commit a complete valid sample, including the smoothing state.
+            # Only commit a complete valid sample, without smoothing.
             self.voltage = voltage
-            self.current = 0.1 * current + 0.9 * (self.current or 0)
+            self.current = current
             self.soc = soc
             return True
         return False
@@ -376,15 +355,7 @@ class Daly(Battery):
         else:
             self.protection.high_discharge_current = 0
 
-        if not SOC_CALCULATION:
-            if al_crnt_soc & 128:
-                # Low SoC - Alarm
-                self.protection.low_soc = 2
-            elif al_crnt_soc & 64:
-                # Low SoC Warning level - Pre-alarm
-                self.protection.low_soc = 1
-            else:
-                self.protection.low_soc = 0
+        self.protection.low_soc = 2 if al_crnt_soc & 128 else 1 if al_crnt_soc & 64 else 0
 
         return True
 
@@ -403,7 +374,7 @@ class Daly(Battery):
                 return False
             values[frame] = (a, b, c)
         volts = [values[i // 3 + 1][i % 3] / 1000 for i in range(self.cell_count)]
-        if any(v < MIN_CELL_VOLTAGE / 2 for v in volts):
+        if any(not MIN_CELL_VOLTAGE / 2 <= v <= MAX_CELL_VOLTAGE * 2 for v in volts):
             return False
         for cell, voltage in zip(self.cells, volts):
             cell.voltage = voltage
@@ -418,13 +389,14 @@ class Daly(Battery):
 
         (
             cell_max_voltage,
-            self.cell_max_no,
+            max_no,
             cell_min_voltage,
-            self.cell_min_no,
-        ) = unpack_from(">hbhb", minmax_data)
-        # Daly cells numbers are 1 based and not 0 based
-        self.cell_min_no -= 1
-        self.cell_max_no -= 1
+            min_no,
+        ) = unpack_from(">HBHB", minmax_data)
+        if not (1 <= min_no <= self.cell_count and 1 <= max_no <= self.cell_count and 0 < cell_min_voltage <= cell_max_voltage):
+            return False
+        self.cell_min_no, self.cell_max_no = min_no, max_no
+        # Keep the one-based cell IDs sent by Daly.
         # Voltage is returned in mV
         self.cell_max_voltage = cell_max_voltage / 1000
         self.cell_min_voltage = cell_min_voltage / 1000
@@ -453,7 +425,9 @@ class Daly(Battery):
             logger.debug("No data received in read_temperature_range_data()")
             return False
 
-        max_temp, max_no, min_temp, min_no = unpack_from(">bbbb", minmax_data)
+        max_temp, max_no, min_temp, min_no = unpack_from(">BBBB", minmax_data)
+        self.temperature_min_id = min_no
+        self.temperature_max_id = max_no
         self.temperature_1 = min_temp - self.TEMP_ZERO_CONSTANT
         self.temperature_2 = max_temp - self.TEMP_ZERO_CONSTANT
         return True
@@ -466,10 +440,10 @@ class Daly(Battery):
             return False
 
         (
-            status,
+            _,
             self.charge_fet,
             self.discharge_fet,
-            bms_cycles,
+            _,
             capacity_remain,
         ) = unpack_from(">b??BL", fed_data)
         self.capacity_remain = capacity_remain / 1000
@@ -482,13 +456,13 @@ class Daly(Battery):
             logger.debug("No data received in read_capacity()")
             return False
 
-        capacity, cell_volt = unpack_from(">LL", capa_data)
+        capacity, _ = unpack_from(">LL", capa_data)
 
-        if capacity is not None and capacity > 0:
+        if capacity > 0:
             self.capacity = capacity / 1000
             return True
         else:
-            self.capacity = BATTERY_CAPACITY
+            self.capacity = None
             return False
 
     def read_production_date(self, ser):
@@ -639,6 +613,7 @@ class Daly(Battery):
         sleep(0.020)
 
         cmd = bytearray(self.command_base)
+        cmd[1] = self.address[0]
 
         if self.trigger_force_disable_charge is not None:
             cmd[2] = self.command_disable_charge_mos[0]
@@ -683,8 +658,6 @@ class Daly(Battery):
         # if you see a lot of errors, try to increase in steps of 0.005
         sleep(0.020)
 
-        self.runtime = 0
-        time_start = monotonic()
         ser.flushOutput()
         ser.flushInput()
         cmd_bytes = self.generate_command(command)
@@ -698,7 +671,6 @@ class Daly(Battery):
                 logger.debug(f"request_data: bad reply no. {i}")
                 return False
             reply += next
-        self.runtime = monotonic() - time_start
         return reply
 
     def read_sentence(self, ser, expected_reply, timeout=0.5):
