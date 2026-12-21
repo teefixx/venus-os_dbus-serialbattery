@@ -41,3 +41,7 @@ These changes are specific to the TFX serial profile. Review the upstream poll l
 ## Routine installation and updates
 
 [ea37af5](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/ea37af5c4e163115823039ee627e3b0ff16f59aa) removes the one-time file inventory and pruning logic from dbus-serialbattery/install.sh. Menu 7 and --tfx now handle first installation and in-place updates without depending on historical package contents. Updates retain verified backups, sequential Daly restarts and recovery. Review the six update paths in INSTALL_TFX.md whenever upstream changes dependencies. See TEST_RESULTS.md for the two-service regression tests.
+
+## TFX paths and backup names
+
+[37c25bb](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/37c25bb3df0947de36c0a9f151ebb3cda38fb30c) gives the driver a dedicated directory at `/data/apps/dbus-serialbattery-tfx`. Earlier TFX versions shared the upstream directory name and created separate backup trees under /data. The installer now reserves a dated sibling directory, checks the backup and moves an existing TFX installation on update. The service launcher, shell helpers and USB hook use the TFX paths. The active GUI registration and serial service names remain unchanged. On upstream merges review install.sh, service/run, start-serialbattery.sh, the management helpers and rc/post-hook.sh together. See INSTALL_TFX.md for rollback and TEST_RESULTS.md for coverage.

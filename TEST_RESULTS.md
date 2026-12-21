@@ -50,3 +50,7 @@ A separate isolated migration used the complete ed5b7b6 driver, the reduced pack
 ## Routine installer ea37af5c4e163115823039ee627e3b0ff16f59aa
 
 All 83 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passed for the changed installer and test module. The isolated tests exercise new installations and updates with no migration file, including GUI registration on first installation and preservation of existing settings, GUI files and Node-RED flows. Two simulated Daly services restarted in sequence. An injected failure on the second restart restored the changed driver file and restarted services in reverse order. The previous backup and local files survived both scenarios. This installer revision was tested offline only.
+
+## Dedicated TFX directory 37c25bb3df0947de36c0a9f151ebb3cda38fb30c
+
+All 89 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passed. The tests used temporary paths and simulated D-Bus and supervisor services. Coverage included new setup, the directory move with two services, boot entries and launcher copies, same-day backup numbering, another in-place update, rollback on the second restart, conflicting directories, linked launchers and an unknown previous driver. The local archive test exercised --tfx-local and --local with a simulated initial configuration and a protected existing configuration. Physical USB boot, firmware restart and production installation were not tested.
