@@ -80,17 +80,17 @@ import sys
 source, staged = map(Path, sys.argv[1:])
 raw = source.read_bytes()
 plugin = json.loads(raw)
-if plugin.get("name") != "dbus-serialbattery":
+if plugin.get("name") != "dbus_serialbattery":
     raise SystemExit("Unexpected GUI v2 plugin name")
 resource = base64.b64decode(plugin["resource"], validate=True)
-if not resource.startswith(b"qres"):
+if not resource.startswith(b"qres") or "dbus_serialbattery".encode("utf-16-be") not in resource:
     raise SystemExit("Invalid GUI v2 Qt resource")
 pages = {"": "general", "CellVoltages": "cell_voltages", "Settings": "settings", "TimeToSoc": "time_to_soc"}
 entries = [entry for entry in plugin["integrations"]
            if entry.get("type") == 2 and str(entry.get("productId")).lower() == "0xba77"]
 for suffix, title in pages.items():
     page = "PageBatteryDbusSerialbattery" + suffix + ".qml"
-    titles = [entry.get("title") for entry in entries if entry.get("url") == "qrc:/dbus-serialbattery/" + page]
+    titles = [entry.get("title") for entry in entries if entry.get("url") == "qrc:/dbus_serialbattery/" + page]
     if titles != ["dbus_serialbattery_" + title + "_title"] or page.encode("utf-16-be") not in resource:
         raise SystemExit("Missing or invalid GUI v2 page registration: " + page)
 staged.write_bytes(raw)
@@ -187,12 +187,16 @@ tfx_first_install() (
         exit 1
     fi
     local enabled=/data/apps/enabled
-    local gui_dir="$enabled/dbus-serialbattery/gui-v2"
-    local plugin="$gui_dir/dbus-serialbattery.json"
+    local gui_dir="$enabled/dbus_serialbattery/gui-v2"
+    local plugin="$gui_dir/dbus_serialbattery.json"
     local gui_mode=unsupported
     if (( venus_version >= $(versionStringToNumber "v3.80~21") )); then
+        if [[ -e "$enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json" ]]; then
+            echo "Previous GUI plugin is still enabled. Remove it with its own uninstaller first." >&2
+            exit 1
+        fi
         tfx_stage_gui_v2 "$source/qml/plugin/v3.80_21.json" "$work/plugin.json"
-        for item in "$enabled" "$enabled/dbus-serialbattery" "$gui_dir" "$plugin"; do
+        for item in "$enabled" "$enabled/dbus_serialbattery" "$gui_dir" "$plugin"; do
             if [[ -L "$item" ]]; then
                 echo "Check existing GUI v2 symbolic link: $item" >&2
                 exit 1
@@ -288,9 +292,9 @@ tfx_first_install() (
     fi
     test -x "$template/run" && test -x "$template/log/run" || exit 1
     if [[ "$gui_mode" == install ]]; then
-        for item in "$enabled" "$enabled/dbus-serialbattery" "$gui_dir"; do
+        for item in "$enabled" "$enabled/dbus_serialbattery" "$gui_dir"; do
             if [[ ! -d "$item" ]]; then
-                mkdir "$item"
+                mkdir -m 755 "$item"
                 made_dirs=("$item" "${made_dirs[@]}")
             fi
         done

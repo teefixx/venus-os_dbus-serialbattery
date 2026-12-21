@@ -11,7 +11,7 @@ import pytest
 
 DRIVER = Path(__file__).resolve().parents[1] / "dbus-serialbattery"
 RESOURCE = "qml/plugin/v3.80_21.json"
-PLUGIN = "data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json"
+PLUGIN = "data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json"
 PREVIOUS = "data/apps/dbus-serialbattery"
 APP = "data/apps/dbus-serialbattery-tfx"
 pytestmark = pytest.mark.skipif(not shutil.which("bash") or os.name != "posix", reason="Requires POSIX shell tools")
@@ -422,3 +422,35 @@ def test_preserve_unowned_template(tmp_path, install, conflict):
     assert "SerialBattery" in result.stderr
     assert snapshot() == before
     assert not any((tmp_path / name).exists() for name in (APP, PLUGIN, "restarted"))
+
+
+def test_gui_resource_matches_flashmq_and_has_no_balancer():
+    import base64
+    import zlib
+
+    plugin = json.loads((DRIVER / RESOURCE).read_text())
+    name = plugin["name"]
+    assert name == "dbus_serialbattery"
+    assert PLUGIN == f"data/apps/enabled/{name}/gui-v2/{name}.json"
+    blob = base64.b64decode(plugin["resource"], validate=True)
+    assert name.encode("utf-16-be") in blob
+    for url in plugin["translations"] + [item["url"] for item in plugin["integrations"]]:
+        assert url.startswith(f"qrc:/{name}/")
+        assert url.split("/")[-1].encode("utf-16-be") in blob
+    pos = int.from_bytes(blob[12:16], "big")
+    end = int.from_bytes(blob[16:20], "big")
+    pages = []
+    while pos < end:
+        size = int.from_bytes(blob[pos : pos + 4], "big")
+        data = blob[pos + 4 : pos + 4 + size]
+        pos += size + 4
+        if data[4:5] == b"x":
+            data = zlib.decompress(data[4:])
+        if b"DeviceListPluginPage" in data:
+            pages.append(data)
+    assert len(pages) == 4
+    combined = b"".join(pages)
+    for path in (b"/Balances/", b"/Io/AllowToBalance", b"/Settings/TurnBalancingOff"):
+        assert path not in combined
+    for path in (b"/Alarms/CellImbalance", b"/Voltages/Cell", b"/System/MOSTemperature"):
+        assert path in combined
