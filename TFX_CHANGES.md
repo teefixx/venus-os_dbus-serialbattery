@@ -104,3 +104,10 @@ Compared against mr-manuel master at 99833373ffcf442e61800805393c1118db093bdf.
 - be44b3d0d4ac590540b81ea1abf58a7b1fda2ee6 restores stopped supervised services and detects multilog writing to a deleted file. install.sh and restart.sh use svc down/up with per-device checks. disable.sh and uninstall.sh stop verified loggers before optional cleanup. This keeps the upstream supervisor workflow scoped to identified services.
 - 91faea7c53f0e29439968b58ebf2ad9fa0173921 restores the upstream plugin name and Qt resource directory in qml/plugin/v3.80_21.json and both GUI helpers while retaining the TFX pages.
 - 9170a102f32af70cdda76831eef947acb5ab4a63 prevents a scan of an empty new plugin directory in install.sh and adds guarded migration of the previous stock plugin. See INSTALL_TFX.md for backup and recovery. Regression tests are in tests/test_tfx_gui_install.py.
+
+## GUI v2 plugin name compatibility
+
+The web client received all MQTT chunks but rejected the upstream-style hyphenated name before loading QML. This supersedes the earlier recommendation to use the upstream identifier. Keep the upstream service names and the TFX GUI content.
+
+- 8a6f74f187651337591060305accbbc1c5860290 restores dbus_serialbattery in the resource, URLs and both GUI helpers. The enabled directory and filename match for FlashMQ.
+- dcb4d5d40d03becf82d154278528431753548986 updates install.sh and tests/test_tfx_gui_install.py. Only the exact previous hyphenated TFX registration and matching bundled resource qualify for migration. Publish complete missing subtrees before retiring the old registration. See INSTALL_TFX.md for backup and recovery.

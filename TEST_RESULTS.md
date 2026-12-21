@@ -123,3 +123,9 @@ Revision 81ab33bbd28200d207f3ecbfa3f0e3d84f0fadd3 passed 190 tests. The five add
 Code through 9170a102f32af70cdda76831eef947acb5ab4a63. All 206 pytest cases passed, including simulated supervised service recovery, stale and stopped loggers, port conflicts, failed restarts, uninstall sequencing, GUI migration, customized registrations and conflicts. Bash syntax checks passed for driver shell scripts. Black and Flake8 passed for tests/test_tfx_gui_install.py.
 
 Qt 6.12.1 registered the bundled resource, opened all four QML files under :/dbus-serialbattery/ and loaded eight translation catalogs. This validates resource access. Physical serial traffic, the installed Venus OS supervisor, local rendering and web rendering still require verification after deployment.
+
+## GUI v2 identifier regression
+
+Code through dcb4d5d40d03becf82d154278528431753548986. The previous web client log confirmed rejection of the hyphenated name after MQTT delivery. The earlier Qt resource test alone could not detect this failure.
+
+206 pytest cases passed, including identifier validation, migration from the rejected package with empty and missing target directories, conflicts, symlinks, customized files and rollback. Bash syntax, Black and Flake8 passed for the changed scripts and tests. Qt 6.12.1 registered the corrected RCC and read four QML pages and eight translations. These checks do not confirm display or browser rendering after deployment.
