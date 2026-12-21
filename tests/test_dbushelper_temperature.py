@@ -70,7 +70,9 @@ def test_daly_fields_and_node_red_values():
         assert bus["/Dc/0/Current"] == -18.75 and bus["/Soc"] == 41.5
         assert bus["/Dc/0/Power"] == -193.12
         assert bus["/Diagnostics/SuccessfulPolls"] == 2
-        for path in (*UNAVAILABLE_PATHS, "/Voltages/Sum"):
+        assert bus["/Voltages/Sum"] == 9.649
+        assert bus["/CurrentAvg"] == -143.75
+        for path in UNAVAILABLE_PATHS:
             assert bus[path] is None and path not in bus.writable
         assert bus.writable == {
             "/CustomName",
@@ -199,3 +201,66 @@ def test_rated_capacity_wins_on_first_try(monkeypatch):
     assert b.get_settings(None)
     assert b.capacity == 304.25
     assert [call.args[1] for call in b.request_data.call_args_list] == [bytes([0x50]), bytes([0x53])]
+
+
+@pytest.mark.parametrize("fmt, prefix", [(1, "/Voltages"), (2, "/Cell"), (3, "/Cell")])
+def test_cell_sum_requires_complete_set(monkeypatch, fmt, prefix):
+    monkeypatch.setattr("utils.BATTERY_CELL_DATA_FORMAT", fmt)
+    h, b, bus = registered()
+    path = prefix + "/Sum"
+    assert path not in bus.writable and bus[path] is None
+    b.cells[0].voltage = 3.22
+    h.publish_dbus()
+    assert bus[path] is None
+    b.request_data.return_value = pack(">BHHHx", 1, 3301, 3207, 3199)
+    assert b.read_cells_volts(None)
+    h.publish_dbus()
+    assert bus[path] == 9.707
+    b.request_data.return_value = pack(">BHHHx", 1, 3401, 0, 3456)
+    assert not b.read_cells_volts(None)
+    h.publish_dbus()
+    assert bus[path] == 9.707
+    b.init_values()
+    h.publish_dbus()
+    assert bus[path] is None
+
+
+def test_current_average_uses_valid_samples_in_last_30_seconds():
+    h, b, bus = registered()
+    other = Daly("other", 9600, b"@")
+    assert bus["/CurrentAvg"] is None and "/CurrentAvg" not in bus.writable
+
+    def sample(amps):
+        b.request_data.return_value = pack(">HHHH", 530, 0, 30000 - 10 * amps, 500)
+        assert b.read_soc_data(None)
+        h.publish_dbus()
+
+    with patch("battery.monotonic") as clock:
+        clock.return_value = 0
+        sample(-30)
+        assert bus["/CurrentAvg"] == -30
+        other.record_current(100)
+        clock.return_value = 5
+        sample(0)
+        assert bus["/CurrentAvg"] == -15 and bus["/Dc/0/Current"] == -27
+        assert other.current_average() == 100
+        clock.return_value = 10
+        b.request_data.return_value = bytes(8)
+        assert not b.read_soc_data(None)
+        h.publish_dbus()
+        assert bus["/CurrentAvg"] == -15
+        clock.return_value = 29.9
+        sample(30)
+        assert bus["/CurrentAvg"] == 0
+        clock.return_value = 30
+        h.publish_dbus()
+        assert bus["/CurrentAvg"] == 15
+        clock.return_value = 61
+        h.publish_dbus()
+        assert bus["/CurrentAvg"] is None
+        sample(10)
+        b.init_values()
+        h.publish_dbus()
+        assert bus["/CurrentAvg"] is None
+        sample(-2)
+        assert bus["/CurrentAvg"] == -2

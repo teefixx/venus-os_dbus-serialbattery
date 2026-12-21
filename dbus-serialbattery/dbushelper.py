@@ -124,7 +124,6 @@ UNAVAILABLE_PATHS = (
     "/Info/MaxChargeCurrent",
     "/Info/MaxDischargeCurrent",
     "/TimeToGo",
-    "/CurrentAvg",
     "/Dc/0/MidVoltage",
     "/Dc/0/MidVoltageDeviation",
 )
@@ -434,9 +433,6 @@ class DbusHelper:
         # Keep existing subscribers attached. No estimate or numeric default is available.
         for path in UNAVAILABLE_PATHS:
             self._dbusservice.add_path(path, None, writeable=False)
-        if utils.BATTERY_CELL_DATA_FORMAT:
-            prefix = "/Cell" if utils.BATTERY_CELL_DATA_FORMAT & 2 else "/Voltages"
-            self._dbusservice.add_path(prefix + "/Sum", None, writeable=False)
 
         if utils.PUBLISH_CONFIG_VALUES:
             utils.publish_config_variables(self._dbusservice)
@@ -591,7 +587,7 @@ class DbusHelper:
             loop.quit()
 
     def measurements(self):
-        """Publish Daly data and the three derived readings used by Node-RED."""
+        """Publish Daly data and derived readings for Node-RED and GUI v2."""
         b = self.battery
         online = bool(b.online)
         values = {
@@ -606,6 +602,7 @@ class DbusHelper:
             "/ConsumedAmphours": -abs(round(b.capacity - b.capacity_remain, 3)) if b.capacity is not None and b.capacity_remain is not None else None,
             "/History/ChargeCycles": b.charge_cycles,
             "/Dc/0/Voltage": b.voltage,
+            "/CurrentAvg": b.current_average(),
             "/Dc/0/Current": round(b.current, 2) if b.current is not None else None,
             "/Dc/0/Power": round(b.voltage * b.current, 2) if b.voltage is not None and b.current is not None else None,
             "/Dc/0/Temperature": b.temperature_2,
@@ -631,8 +628,11 @@ class DbusHelper:
         fmt = utils.BATTERY_CELL_DATA_FORMAT
         if fmt:
             low, high = b.cell_min_voltage, b.cell_max_voltage
-            diff_path = "/Cell/Diff" if fmt & 2 else "/Voltages/Diff"
-            values[diff_path] = round(high - low, 3) if high is not None and low is not None else None
+            prefix = "/Cell" if fmt & 2 else "/Voltages"
+            # The driver commits only complete, validated sets of cell voltages.
+            complete = b.cell_count and len(b.cells) == b.cell_count and all(cell.voltage is not None for cell in b.cells)
+            values[prefix + "/Sum"] = round(sum(cell.voltage for cell in b.cells), 3) if complete else None
+            values[prefix + "/Diff"] = round(high - low, 3) if high is not None and low is not None else None
             for number, cell in enumerate(b.cells, 1):
                 path = f"/Cell/{number}/Volts" if fmt & 2 else f"/Voltages/Cell{number}"
                 values[path] = cell.voltage

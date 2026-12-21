@@ -196,6 +196,8 @@ def test_serial_poll_and_16_cells_with_node_red_values():
     assert data["/ConsumedAmphours"] == -21.01
     assert data["/Dc/0/Power"] == -662.5
     assert data["/Voltages/Diff"] == 0.020
+    assert data["/Voltages/Sum"] == 52.866
+    assert data["/CurrentAvg"] == -12.5
     assert data["/System/MaxVoltageCellId"] == "C10"
     assert data["/Voltages/Cell16"] == 3.306 and len([p for p in data if p.startswith("/Voltages/Cell")]) == 16
     assert data["/Diagnostics/SuccessfulPolls"] == 1

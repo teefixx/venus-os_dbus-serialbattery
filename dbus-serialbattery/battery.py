@@ -1,7 +1,8 @@
 """Daly values decoded from the serial bus, with no battery model or charge controller."""
 
+from collections import deque
 from dataclasses import dataclass
-from time import time
+from time import monotonic, time
 
 import utils
 from utils import logger
@@ -61,6 +62,7 @@ class Battery:
 
     def init_values(self):
         self.voltage = self.current = self.soc = self.capacity_remain = None
+        self._current_samples = deque()
         self.charge_fet = self.discharge_fet = None
         self.cell_min_no = self.cell_max_no = None
         self.cell_min_voltage = self.cell_max_voltage = None
@@ -69,6 +71,24 @@ class Battery:
         self.protection = Protection()
         for cell in self.cells:
             cell.voltage = cell.balance = None
+
+    def _expire_samples(self, now):
+        while self._current_samples and self._current_samples[0][0] <= now - 30:
+            self._current_samples.popleft()
+
+    def record_current(self, current):
+        """Count each valid signed sample once, before smoothing the main display."""
+        now = monotonic()
+        self._expire_samples(now)
+        self._current_samples.append((now, current))
+        self.current = current if self.current is None else 0.1 * current + 0.9 * self.current
+
+    def current_average(self):
+        """Arithmetic mean over the last 30 seconds, independent of polling interval."""
+        self._expire_samples(monotonic())
+        if not self._current_samples:
+            return None
+        return round(sum(value for _, value in self._current_samples) / len(self._current_samples), 2)
 
     def get_min_cell_voltage(self):
         return self.cell_min_voltage

@@ -257,7 +257,7 @@ class Daly(Battery):
             # Seed from the first valid sample after startup or an offline reset.
             # Keep full precision between polls and never update the filter on a bad frame.
             self.voltage = voltage
-            self.current = current if self.current is None else 0.1 * current + 0.9 * self.current
+            self.record_current(current)
             self.soc = soc
             return True
         return False
