@@ -69,6 +69,10 @@ def install(tmp_path):
         )
 
     write(package / "service/run", redirect((DRIVER / "service/run").read_text()))
+    write(
+        package / "restart.sh",
+        redirect((DRIVER / "restart.sh").read_text()).replace("time.sleep(", "fake_sleep(").replace("import time", "def fake_sleep(seconds): pass"),
+    )
     write(package / "install.sh", redirect((DRIVER / "install.sh").read_text()))
     write(package / "functions.sh", redirect((DRIVER / "functions.sh").read_text()))
     menu = (DRIVER / "install.sh").read_text().split('[[ -n "$version" ]] || exit 1')[0]
@@ -79,11 +83,24 @@ def install(tmp_path):
         write(path, "#!/bin/bash\n" + body + "\n")
         path.chmod(0o755)
 
+    shim("svstat", 'if [[ -e "$ROOT/discovered" ]]; then echo "up (pid 2)"; else echo "up (pid 1)"; fi')
     shim("df", 'echo header; echo "disk 999 1 998"')
     shim("curl", 'if [[ "$1" == -s ]]; then echo dummy; else cp "$ROOT/archive.tgz" "${!#}"; fi')
     shim(
         "svc",
         """
+if [[ "$1" == -t && "$2" == "$ROOT/service/serial-starter" ]]; then
+    test -s "$ROOT/data/conf/serial-starter.d/dbus-serialbattery.conf" || exit 1
+    echo discover >> "$ROOT/discovered"
+    if [[ -f "$ROOT/connected" ]]; then
+        for n in 0 1; do
+            dir="$ROOT/service/dbus-serialbattery.ttyUSB$n"
+            mkdir -p "$dir"
+            cp "$ROOT/opt/victronenergy/service-templates/dbus-serialbattery/run" "$dir/run"
+        done
+    fi
+    exit 0
+fi
 [[ "$1" == -t && "$2" == "$ROOT/service/dbus-serialbattery.ttyUSB"[01] ]] || exit 1
 echo "${2##*.}" >> "$ROOT/restarted"
 if [[ "$2" == *.ttyUSB1 && -f "$ROOT/fail-once" ]]; then
@@ -97,6 +114,7 @@ fi
         """
 import os
 from pathlib import Path
+class DBusException(Exception): pass
 class SystemBus:
     def get_name_owner(self, name):
         port = name.split('.')[-1]
@@ -108,7 +126,7 @@ class SystemBus:
 class Interface:
     def __init__(self, owner, interface): self.instance = int(owner.split('_')[0][-1]) + 1
     def GetItems(self, timeout):
-        values = {'/DeviceInstance':self.instance, '/Connected':1, '/Alarms/BmsCable':0, '/ProductName':'Daly',
+        values = {'/DeviceInstance':self.instance, '/Connected':1, '/Alarms/BmsCable':0, '/ProductName':'Daly', '/ProductId':0xBA77, '/Manufacturer':'Daly',
                   '/Soc':50, '/Dc/0/Voltage':53, '/System/NrOfCellsPerBattery':16,
                   '/Diagnostics/SuccessfulPolls':4, '/Diagnostics/ConsecutiveFailures':0}
         values.update({'/Voltages/Cell%d'%i:3.2 for i in range(1,17)})
@@ -210,6 +228,7 @@ def test_update_never_installs_or_replaces_gui(tmp_path, install, custom):
         write(app / "config.ini", "[DEFAULT]\nGUI_INSTALL_CUSTOMIZATIONS = False\n")
     write(app / "gui-v2/custom.qml", "local")
     write(app / "utils.py", "# old\n")
+    write(app / "restart.sh", "# old restart")
     write(app / "battery.py", "# previous battery\n")
     write(package / RESOURCE, "invalid plugin must be ignored on updates")
     add_service(tmp_path)
@@ -259,6 +278,7 @@ def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, re
     previous = tmp_path / "data/tfx-backup-previous/dbus-serialbattery/config.ini"
     write(previous, "prior backup")
     write(app / "utils.py", "# old\n")
+    write(app / "restart.sh", "# old restart")
     write(app / "battery.py", "# previous battery\n")
     write(app / "local.txt", "local")
     write(app / "custom-gui-install.sh", "# local helper")
@@ -271,6 +291,8 @@ def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, re
     (backup,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??*/utils.py")
     assert backup.read_text() == "# old\n"
     assert (app / "battery.py").read_text() == ("# previous battery\n" if restart_fails else "# fixture\n")
+    assert (app / "restart.sh").read_text() == ("# old restart" if restart_fails else (package / "restart.sh").read_text())
+    assert (tmp_path / "discovered").read_text().splitlines() == ["discover"]
     assert (app / "utils.py").read_text() == (backup if restart_fails else package / "utils.py").read_text()
     assert (app / "local.txt").read_text() == "local"
     assert (app / "custom-gui-install.sh").read_text() == "# local helper"
@@ -454,3 +476,46 @@ def test_gui_resource_matches_flashmq_and_has_no_balancer():
         assert path not in combined
     for path in (b"/Alarms/CellImbalance", b"/Voltages/Cell", b"/System/MOSTemperature"):
         assert path in combined
+
+
+@pytest.mark.parametrize("mode", ["normal", "foreign", "timeout", "no_ports", "starter_error", "same_pid", "same_owner", "wrong_instance"])
+def test_discovery_and_restart(tmp_path, install, mode):
+    run, package, shim = install
+    if mode == "starter_error":
+        shim("svc", "exit 1")
+    if mode == "same_pid":
+        shim("svstat", 'echo "up (pid 1)"')
+    if mode != "no_ports":
+        write(tmp_path / "connected", "")
+    failed = mode in {"starter_error", "same_pid"}
+    result = run(fail=failed)
+    assert (tmp_path / APP / "config.ini").is_file()
+    assert (tmp_path / PLUGIN).is_file()
+    if failed:
+        assert "startup failed" in result.stderr
+        return
+    if mode == "no_ports":
+        assert "No live Daly" in result.stderr
+    else:
+        assert "Online: ttyUSB0" in result.stdout and "Online: ttyUSB1" in result.stdout
+    if mode == "foreign":
+        write(tmp_path / "service/dbus-serialbattery.ttyUSB1/run", "# foreign")
+    if mode in {"timeout", "same_owner", "wrong_instance"}:
+        mock = tmp_path / "bin/dbus.py"
+        code = mock.read_text()
+        if mode == "timeout":
+            code = code.replace("return f'{port}_{count}'", "if count: raise DBusException()\n        return f'{port}_{count}'")
+        if mode == "same_owner":
+            code = code.replace("{port}_{count}", "{port}_0")
+        if mode == "wrong_instance":
+            code = code.replace("[-1]) + 1", "[-1]) + 1 + int(owner.split('_')[1])")
+        write(mock, code)
+    env = dict(os.environ, ROOT=str(tmp_path), PATH=str(tmp_path / "bin") + os.pathsep + os.environ["PATH"], PYTHONPATH=str(tmp_path / "bin"))
+    result = subprocess.run(["bash", str(tmp_path / APP / "restart.sh")], env=env, text=True, capture_output=True, timeout=8)
+    assert (result.returncode == 0) == (mode == "normal"), result.stdout + result.stderr
+    assert (tmp_path / "discovered").read_text().splitlines() == ["discover"]
+    log = tmp_path / "restarted"
+    if mode in {"foreign", "no_ports"}:
+        assert not log.exists()
+    else:
+        assert log.read_text().splitlines() == (["ttyUSB0", "ttyUSB1"] if mode == "normal" else ["ttyUSB0"])
