@@ -14,7 +14,7 @@ for dir in /media/*; do
     if [[ -f "$dir/venus-data.tar.gz" ]]; then
         cp -f "$dir/venus-data.tar.gz" /tmp/venus-data.tar.gz || exit 1
         config=
-        if [[ ! -e /data/apps/dbus-serialbattery-tfx && ! -e /data/apps/dbus-serialbattery && -f "$dir/config.ini" ]]; then
+        if [[ ! -e /data/apps/dbus-serialbattery-tfx && -f "$dir/config.ini" ]]; then
             config="$dir/config.ini"
         fi
         bash /data/dbus-serialbattery/install.sh --tfx-local "$config" >> "$dir/venus-data_install.log" 2>&1 || exit 1

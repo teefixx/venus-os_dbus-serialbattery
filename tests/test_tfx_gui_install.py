@@ -13,13 +13,18 @@ DRIVER = Path(__file__).resolve().parents[1] / "dbus-serialbattery"
 RESOURCE = "qml/plugin/v3.80_21.json"
 PLUGIN = "data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json"
 PREVIOUS = "data/apps/dbus-serialbattery"
-APP = PREVIOUS + "-tfx"
+APP = "data/apps/dbus-serialbattery-tfx"
 pytestmark = pytest.mark.skipif(not shutil.which("bash") or os.name != "posix", reason="Requires POSIX shell tools")
 
 
 def write(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
+
+
+def add_service(root, port="ttyUSB0"):
+    template = root / "opt/victronenergy/service-templates/dbus-serialbattery/run"
+    write(root / "service" / f"dbus-serialbattery.{port}/run", template.read_text())
 
 
 @pytest.fixture
@@ -63,6 +68,7 @@ def install(tmp_path):
             .replace('Path("/service")', f'Path("{root}/service")')
         )
 
+    write(package / "service/run", redirect((DRIVER / "service/run").read_text()))
     write(package / "install.sh", redirect((DRIVER / "install.sh").read_text()))
     write(package / "functions.sh", redirect((DRIVER / "functions.sh").read_text()))
     menu = (DRIVER / "install.sh").read_text().split('[[ -n "$version" ]] || exit 1')[0]
@@ -184,7 +190,7 @@ def test_update_never_installs_or_replaces_gui(tmp_path, install, custom):
     write(app / "gui-v2/custom.qml", "local")
     write(app / "utils.py", "# old\n")
     write(package / RESOURCE, "invalid plugin must be ignored on updates")
-    (tmp_path / "service/dbus-serialbattery.ttyUSB0").mkdir(parents=True)
+    add_service(tmp_path)
 
     def snapshot():
         return [
@@ -227,7 +233,7 @@ def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, re
     run()
     app = tmp_path / APP
     for port in ("ttyUSB0", "ttyUSB1"):
-        (tmp_path / "service" / f"dbus-serialbattery.{port}").mkdir(parents=True)
+        add_service(tmp_path, port)
     previous = tmp_path / "data/tfx-backup-previous/dbus-serialbattery/config.ini"
     write(previous, "prior backup")
     write(app / "utils.py", "# old\n")
@@ -246,83 +252,67 @@ def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, re
     assert (app / "custom-gui-install.sh").read_text() == "# local helper"
 
 
-@pytest.mark.parametrize("fault", ["none", "second", "linked", "conflict", "unknown"])
-def test_move_existing_tfx(tmp_path, install, fault):
+@pytest.mark.parametrize("local", [None, "--tfx-local"])
+def test_independent_install_and_update(tmp_path, install, local):
     run, _, shim = install
     shim("date", "echo 2026-12-21")
-    run()
-    old, new = tmp_path / PREVIOUS, tmp_path / APP
-    new.rename(old)
+    old = tmp_path / PREVIOUS
+    app = tmp_path / APP
+    write(old / "config.ini", "previous settings")
+    write(old / "install.sh", "install_tfx() (\nexit 1\n)\n")
+    write(old / "bms/private.py", "# local")
+    write(old / "utils.py", "# previous")
+    write(tmp_path / "usb.ini", "[DEFAULT]\nBMS_TYPE = Daly\n")
+    write(tmp_path / "data/rc.local", "# bash /data/apps/dbus-serialbattery/enable.sh --boot\n")
+    write(tmp_path / (PREVIOUS + "_config.ini.backup"), "unrelated")
+
+    def snapshot():
+        return {
+            p: (p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+            for p in [old, *old.rglob("*"), tmp_path / "data/rc.local", tmp_path / (PREVIOUS + "_config.ini.backup")]
+        }
+
+    before = snapshot()
+    run(local=local)
+    assert snapshot() == before
+    assert not (app / "bms/private.py").exists()
+    assert "BMS_TYPE = Daly" in (app / "config.ini").read_text()
+    assert not (tmp_path / "restarted").exists()
+    add_service(tmp_path)
+    write(app / "utils.py", "# new installation")
+    run(cli=True)
+    assert snapshot() == before
     backup = tmp_path / (APP + ".2026-12-21.2")
-    write(old / "utils.py", "# previous\n")
-    write(old / "config.ini", "[DEFAULT]\nBMS_TYPE = Daly\n")
-    write(old / "local.txt", "retained")
-    for name in [
-        "start-serialbattery.sh",
-        "service/run",
-        "enable.sh",
-        "disable.sh",
-        "uninstall.sh",
-        "functions.sh",
-        "custom-gui-install.sh",
-        "custom-gui-uninstall.sh",
-    ]:
-        data = (DRIVER / name).read_text().replace("/" + APP, str(old))
-        write(old / name, data)
-    conf = old / "config.ini"
-    inode = conf.stat().st_ino
-    plugin = tmp_path / PLUGIN
-    write(plugin, "my plugin")
-    boot = tmp_path / "data/rc.local"
-    write(boot, f"bash {old}/enable.sh --boot > {old}/startup.log 2>&1\n# {old}.2026-12-19\n")
-    template = tmp_path / "opt/victronenergy/service-templates/dbus-serialbattery/run"
-    launchers = [template]
-    for port in ("ttyUSB0", "ttyUSB1"):
-        actual = tmp_path / "var/volatile/services" / f"dbus-serialbattery.{port}"
-        actual.mkdir(parents=True)
-        link = tmp_path / "service" / actual.name
-        link.parent.mkdir(exist_ok=True)
-        link.symlink_to(actual, target_is_directory=True)
-        launchers.append(link / "run")
-    for path in launchers:
-        write(path, (old / "service/run").read_text())
-        path.chmod(0o755)
-    if fault == "second":
-        write(tmp_path / "fail-once", "")
-    elif fault == "linked":
-        launchers[-1].unlink()
-        launchers[-1].symlink_to(template)
-    elif fault == "conflict":
-        write(new / "keep", "preserved")
-    elif fault == "unknown":
-        write(old / "install.sh", "unrecognized installer")
-    run(fail=fault != "none")
-    active = new if fault == "none" else old
-    assert old.exists() == (active == old)
-    assert (active / "config.ini").stat().st_ino == inode
-    assert (active / "local.txt").read_text() == "retained"
-    assert plugin.read_text() == "my plugin"
-    assert boot.read_text() == f"bash {active}/enable.sh --boot > {active}/startup.log 2>&1\n# {old}.2026-12-19\n"
-    assert f"{active}/dbus-serialbattery.py" in (active / "start-serialbattery.sh").read_text()
-    for path in [*launchers, active / "service/run"]:
-        assert f"{active}/start-serialbattery.sh" in path.read_text()
-    assert all(path.stat().st_mode & 0o111 for path in launchers)
-    if fault in ("none", "second"):
-        assert (backup / "utils.py").read_text() == "# previous\n"
-        assert (backup / "config.ini").read_bytes() == (active / "config.ini").read_bytes()
-        assert str(old) in (backup / ".tfx-paths/rc.local").read_text()
-        assert len(list((backup / ".tfx-paths").glob("*.run"))) == 3
+    assert (backup / "utils.py").read_text() == "# new installation"
+    assert not (backup / "bms/private.py").exists()
+    assert not (backup / ".tfx-paths").exists()
+
+
+@pytest.mark.parametrize("kind", ["boot", "service", "template", "link", "foreign_update"])
+def test_conflicting_registration_never_modified(tmp_path, install, kind):
+    run, _, _ = install
+    app, old = tmp_path / APP, tmp_path / PREVIOUS
+    write(old / "config.ini", "original")
+    if kind == "link":
+        app.symlink_to(old, target_is_directory=True)
+        path = old / "config.ini"
+    elif kind == "boot":
+        path = tmp_path / "data/rc.local"
+        write(path, f"bash {old}/enable.sh --boot\n")
     else:
-        assert not (tmp_path / "restarted").exists()
-    if fault == "none":
-        run(cli=True)
-        assert (tmp_path / (APP + ".2026-12-21.3/config.ini")).is_file()
-        assert (backup / "utils.py").read_text() == "# previous\n"
-    elif fault == "conflict":
-        assert (new / "keep").read_text() == "preserved"
-    else:
-        assert not new.exists()
-        assert (old / "utils.py").read_text() == "# previous\n"
+        if kind == "foreign_update":
+            run()
+        path = tmp_path / ("opt/victronenergy/service-templates/dbus-serialbattery/run" if kind == "template" else "service/dbus-serialbattery.ttyUSB0/run")
+        write(path, f"exec bash {old}/start-serialbattery.sh\n")
+    before = path.read_bytes(), path.stat().st_ino
+    run(fail=True)
+    assert before == (path.read_bytes(), path.stat().st_ino)
+    assert (old / "config.ini").read_text() == "original"
+    assert not (tmp_path / "restarted").exists()
+    if kind == "link":
+        assert app.is_symlink()
+    elif kind != "foreign_update":
+        assert not app.exists()
 
 
 def test_local_tfx_archive(tmp_path, install):
@@ -332,7 +322,7 @@ def test_local_tfx_archive(tmp_path, install):
     run(local="--tfx-local")
     active = tmp_path / APP / "config.ini"
     assert active.read_bytes() == (tmp_path / "usb.ini").read_bytes()
-    (tmp_path / "service/dbus-serialbattery.ttyUSB0").mkdir(parents=True)
+    add_service(tmp_path)
     write(tmp_path / "usb.ini", "do not import on update")
     run(local="--local")
     assert active.read_text() == "[DEFAULT]\nBMS_TYPE = Daly\n"
