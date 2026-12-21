@@ -81,7 +81,7 @@ Select **7** and confirm with **y**. Option 8 quits. Options 1–5 select other 
 
 The active directory is `/data/apps/dbus-serialbattery-tfx`. Backups are separate directories under `/data/apps/`. The first backup of the day is named `dbus-serialbattery-tfx.YYYY-MM-DD` using the date on Venus OS. Additional backups use `.2`, `.3` and so on. Existing backups stay where they are. Keep the path printed by the installer.
 
-Menu 7 uses only `/data/apps/dbus-serialbattery-tfx` to choose between a new installation and an update. An inactive `/data/apps/dbus-serialbattery` directory can stay in place. The TFX installer never moves it or imports its configuration, scripts or files.
+Menu 7 uses only `/data/apps/dbus-serialbattery-tfx` to choose between a new installation and an update. An inactive `/data/apps/dbus-serialbattery` directory can stay in place. The TFX installer leaves this directory in place and copies only its config.ini on first installation.
 
 The two drivers share serial service names. Old boot entries, conflicting discovery rules and unknown service scripts still block setup.
 
@@ -95,15 +95,21 @@ An old service template can reappear when overlay-fs mounts the service director
 
 The installer accepts a leftover template only when the old app path is absent, the service and discovery checks pass, and the two regular executable scripts match the package exactly apart from the previous launcher path. Extra files, symlinks or modified scripts stop setup. The dated settings backup includes `service-template/run` and `service-template/log/run`. Only the launcher is replaced. On a handled failure the installer attempts to put the original launcher back. Shared overlay settings can remain active.
 
-An external copy of `config.ini` in `/data/apps/` remains untouched. Menu 7 creates a new configuration on first installation. Review the settings before relying on battery data.
+### Configuration selection
 
-TFX USB releases use the same installer via `--tfx-local` with `/tmp/venus-data.tar.gz`. A USB config.ini can supply the initial configuration. An update retains the installed configuration.
+Menu 7 shows the selected file before confirmation. On first installation it copies the previous driver’s `/data/apps/dbus-serialbattery/config.ini` byte for byte into `/data/apps/dbus-serialbattery-tfx/config.ini` and saves a verified copy under `imported/config.ini` in the dated backup. The previous installation remains untouched. Existing boot, service and plugin conflict checks still apply.
+
+If no previous file exists, first installation uses Daly defaults. The installer does not search for loose configuration files or select dated backups. Empty, linked, malformed or incompatible source files stop setup. Check the [DEFAULT] section and the validation message before retrying.
+
+Updates retain the active TFX file in place, even when the previous installation has a different configuration. The installer verifies the active file against the staged and backed-up copies. Restore a missing active configuration before updating.
+
+TFX USB releases use the same installer via `--tfx-local` with `/tmp/venus-data.tar.gz`. An explicitly supplied USB config.ini takes priority over the previous driver during first installation. An update retains the installed configuration.
 
 ## Clean Venus OS system
 
-The installer downloads tfx-custom, creates a minimal config.ini for serial Daly and validates the driver. It requires the Venus OS serial-starter infrastructure and checks the upstream minimum version v2.90. This minimum alone does not establish compatibility with every firmware. If needed, the bundled overlay-fs helper is installed locally. Its startup configuration persists the service template overlay via /data/rcS.local. Existing boot and overlay settings are copied to the dated backup directory before setup. Shared overlay changes can remain if setup fails. Check the mount and saved settings before retrying.
+The installer downloads tfx-custom, stages the selected configuration and validates the driver. It requires the Venus OS serial-starter infrastructure and checks the upstream minimum version v2.90. This minimum alone does not establish compatibility with every firmware. If needed, the bundled overlay-fs helper is installed locally. Its startup configuration persists the service template overlay via /data/rcS.local. Existing boot and overlay settings are copied to the dated backup directory before setup. Shared overlay changes can remain if setup fails. Check the mount and saved settings before retrying.
 
-**First installation starts discovery immediately.** Check external control and the intended current direction before confirming. The default multiplier is +1. A separate /data/apps/config.ini is never imported automatically. Save personal settings outside the install directory before uninstalling. If necessary, keep the batteries disconnected until the active configuration is correct.
+**First installation starts discovery immediately.** Check external control and the intended current direction before confirming. The default multiplier is +1. Save personal settings outside the install directory before uninstalling. If necessary, keep the batteries disconnected until the active configuration is correct.
 
 Once registration succeeds the installer calls `restart.sh --discover`. This restarts the shared serial-starter once to load its rules. Serial discovery can pause briefly. Existing USB controllers, GUI, FlashMQ and Node-RED are left alone. A stopped serial-starter or a failed restart produces an error and leaves the installed files intact. The script checks the supervisor PID and monitors D-Bus for about two minutes. Compare the printed online ports and device instances with the expected hardware. An unattached battery may never produce a service. If none is confirmed, the installer warns and retains the registration for later attachment. The standalone discovery command returns 3 in that case.
 
@@ -117,7 +123,7 @@ This restarts identified serial Daly services one at a time using svc. It checks
 
 ### GUI v2 pages on first installation
 
-A new config.ini sets `GUI_INSTALL_CUSTOMIZATIONS = True`. On Venus OS v3.80~21 and later the installer registers the packaged plugin at `/data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json`. Before registration it checks the Qt resource for each QML filename and requires exactly one matching page URL and title key per page for product ID 0xBA77. It compares the installed file with the bundled plugin before enabling serial discovery. A matching file is reused. A conflicting plugin or symbolic link stops setup without overwriting it. A failed serial registration removes only a newly published plugin. Older firmware gets serial support with a warning, without legacy GUI overlays.
+The generated default config.ini sets `GUI_INSTALL_CUSTOMIZATIONS = True`. On Venus OS v3.80~21 and later the installer registers the packaged plugin at `/data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json`. Before registration it checks the Qt resource for each QML filename and requires exactly one matching page URL and title key per page for product ID 0xBA77. It compares the installed file with the bundled plugin before enabling serial discovery. A matching file is reused. A conflicting plugin or unexpected symbolic link stops setup. The only exception is a dangling `/data/apps/enabled/dbus_serialbattery` link pointing exactly to the missing `/data/apps/dbus-serialbattery`. Option 7 rechecks this target, records it in `gui-link-target` in the dated backup, detaches the link and creates a real plugin directory. A handled registration failure attempts to restore the previous link. Live or changed links are preserved. A failed serial registration removes only a newly published plugin. Older firmware gets serial support with a warning, without legacy GUI overlays.
 
 The folder, filename, plugin name and Qt resource prefix all use dbus_serialbattery. An active legacy dbus-serialbattery.json must be removed by its original uninstaller before a fresh installation. Open the individual Daly entries with product ID 0xBA77 in the device list. After connection, check General, Cell Voltages, Settings and Time to SoC on the battery page in the local GUI v2 and the web interface. The installer does not replace system QML or the web build, and does not restart the GUI. Registration and display are separate checks. Time to SoC is registered but the driver supplies no time estimates.
 

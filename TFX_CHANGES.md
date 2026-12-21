@@ -90,3 +90,8 @@ When merging upstream, check whether the target firmware uses this byte and whet
 ## Reinstallation with supervised services
 
 Commit c6e508ac66094dca67f3cc75ea25ce7bd86e9833 changes option 7 in dbus-serialbattery/install.sh. Uninstall can leave supervised service directories until reboot. Their presence used to block first installation. Verify the complete set before replacing launchers, save scripts and state, preserve supervisor files and recover on registration failure. This TFX-specific behavior depends on the packaged launcher and logger. Recheck both during upstream synchronization. See tests/test_tfx_gui_install.py and INSTALL_TFX.md.
+
+## TFX configuration selection and GUI registration
+
+- 7a086066105fdb003d82353718af9254f9645269 updates dbus-serialbattery/install.sh and tests/test_tfx_gui_install.py. First installation previously ignored the previous driver's configuration. Import and back up that file when present. Updates validate and keep the active TFX settings. Keep these rules when merging upstream installer changes.
+- 81ab33bbd28200d207f3ecbfa3f0e3d84f0fadd3 updates the same files. A dangling legacy GUI activation link blocked first installation. Record and replace only that exact obsolete link with a real plugin directory. Keep the guard for other links and restore the old link on registration failure. This handles the legacy layout without changing upstream or the QML resources.

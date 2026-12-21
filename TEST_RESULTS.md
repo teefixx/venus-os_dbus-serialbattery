@@ -110,3 +110,9 @@ Bash syntax checks passed. The changed Python files passed Black 25.1.0 and Flak
 ## Existing services during first installation
 
 Revision c6e508ac66094dca67f3cc75ea25ce7bd86e9833 passed all 179 tests, bash syntax checking for install.sh and flake8 for tests/test_tfx_gui_install.py. Six additional simulated cases cover a running linked service and a stopped directory, registration rollback, an altered launcher, a link outside the Venus service tree, unknown supervisor status and a modified logger. Service control and D-Bus were simulated. Actual serial discovery and readings on hardware remain unverified for this revision.
+
+## Previous configuration and dangling GUI link
+
+Revision 7a086066105fdb003d82353718af9254f9645269 passed 185 tests. The installer tests cover exact copies, active configuration priority, unrelated loose files, explicit USB settings, invalid input and backups. A synthetic configuration also loaded correctly with the actual utils.py parser.
+
+Revision 81ab33bbd28200d207f3ecbfa3f0e3d84f0fadd3 passed 190 tests. The five added cases cover a dangling legacy link with two stopped services, rollback, a foreign target, a live target and a changed target. Bash syntax, Black and Flake8 passed for the relevant files. These are isolated tests with simulated service control and D-Bus. No installation or hardware startup was performed.
