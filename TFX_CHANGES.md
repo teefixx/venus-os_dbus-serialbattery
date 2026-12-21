@@ -111,3 +111,12 @@ The web client received all MQTT chunks but rejected the upstream-style hyphenat
 
 - 8a6f74f187651337591060305accbbc1c5860290 restores dbus_serialbattery in the resource, URLs and both GUI helpers. The enabled directory and filename match for FlashMQ.
 - dcb4d5d40d03becf82d154278528431753548986 updates install.sh and tests/test_tfx_gui_install.py. Only the exact previous hyphenated TFX registration and matching bundled resource qualify for migration. Publish complete missing subtrees before retiring the old registration. See INSTALL_TFX.md for backup and recovery.
+
+## Port device pages to the public GUI v2 plugin module
+
+All four menus registered but failed on open because DeviceListPluginPage was unavailable. The GUI reads each QML component on navigation. Resource lookup and translations alone did not test component creation.
+
+- 617e4a9a8093374900f50062097772631526333b provides the four editable gui-v2 sources and the matching bundled resource. Follows VictronEnergy/gui-v2 at 7b52486bf89bbf353b4d7aa225a231dbe9afde27 (PluginDevicePage, serviceUid and PluginDataItem). Retain this port while upstream uses the older page API. The driver and its write callbacks are unchanged.
+- 5795192bbecdba69bad585feee9f1e14a000e1ec extends install.sh and the migration tests to update a matching stock plugin in place. Customized GUI files remain protected. See INSTALL_TFX.md.
+
+To rebuild run python3 gui-v2/build.py with PySide6 Essentials 6.12.1. It retains the bundled translations. Record the resulting SHA-256 as current_gui in install.sh and account for the previous stock version when changing the package.
