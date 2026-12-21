@@ -65,3 +65,13 @@ All 91 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passe
 All 94 tests passed on Python 3.14.6. Black, Flake8 and Bash syntax checks passed. Tests include a complete simulated 16-cell poll with framed replies, unfiltered signed current changes, independently reported cell extremes, remaining Ah, temperatures, alarm bits, unavailable values, disconnect permissions, explicit MOS and SoC writes, the legacy local reset guard and installer rollback including battery.py. A separate import and settings test used platform stubs for two device instances and ignored old calculated SoC and history entries.
 
 The tests did not use physical RS485 devices or the live Venus system. No verification of Node-RED logic, DVCC behavior, GUI rendering, CPU or RAM consumption on hardware is implied.
+
+## Daly readings, capacity fallback and GUI registration
+
+All 119 tests passed with Python 3.14.6 and pytest 9.2.0 through commit f18f0d636cd00becf8c9e99f72b849382b6bbbce. Bash syntax checks for install.sh and enable.sh, Black and Flake8 passed.
+
+- [7d93815](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/7d9381597a904f921079a5abb97c3d5c264a2a84) covers 36 Node-RED paths, a simulated 16-cell poll, signed current filtering, power, consumed Ah, voltage spread and missing inputs.
+- [cb73f79](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/cb73f79bddd0d3401efa4e1acd06e6cb8edccb88) covers rated capacity priority, retry, invalid replies, a user value, the 280 Ah default, disabling the fallback and preserving installed configuration.
+- [f18f0d6](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/f18f0d636cd00becf8c9e99f72b849382b6bbbce) checks D-Bus product ID 0xBA77 and the bundled plugin in temporary installations using menu 7, --tfx and a local archive. Tests reject each missing page, an incorrect title, a duplicate, a wrong product ID and a corrupt resource. They cover existing plugins, late failure cleanup, update preservation and rollback with two simulated services.
+
+No live Venus OS installation, GUI rendering, physical RS485 or Node-RED flow test was performed. A registered Time to SoC page does not imply available forecasts.

@@ -8,18 +8,34 @@ Menu 7 and `--tfx` detect whether the driver exists. No prior SerialBattery inst
 
 | D-Bus paths | Meaning |
 | --- | --- |
-| `/Soc`, `/Dc/0/Voltage`, `/Dc/0/Current` | Daly readings in percent, V and A. No smoothing, calibration curve, integration or external sensor. |
-| `/Capacity`, `/InstalledCapacity`, `/History/ChargeCycles` | Remaining Ah, rated Ah and cycle count from the BMS. No fallback capacity. |
+| `/Soc`, `/Dc/0/Voltage`, `/Dc/0/Current` | Daly SoC in percent, voltage in V and smoothed current in A. The first valid sample after startup or an offline reset seeds the filter. Each subsequent valid sample contributes 10% and the previous filtered current contributes 90%. |
+| `/Capacity`, `/InstalledCapacity`, `/History/ChargeCycles` | Remaining Ah from Daly 0x93, rated Ah from 0x50 or the configured fallback, and cycle count. |
+| `/Dc/0/Power` | Voltage times smoothed current, rounded to 0.01 W. |
+| `/ConsumedAmphours` | Negative absolute difference between rated and remaining Ah, rounded to 0.001 Ah. |
+| `/Voltages/Diff` | Maximum minus minimum cell voltage reported by Daly 0x91, rounded to 0.001 V in the default format. |
 | `/Voltages/CellN`, `/Balances/CellN` | Cell voltage and balance flag in the default format. |
 | `/System/MinCellVoltage`, `/System/MaxCellVoltage` and corresponding cell IDs | The reported Daly range and IDs, independent of the individual cell frame. |
 | `/Dc/0/Temperature` | Maximum temperature from Daly. Minimum and maximum values and sensor IDs are also available under `/System`. |
 | `/Io/AllowToCharge`, `/Io/AllowToDischarge` | Reported FET flags, blocked if offline or in configuration error. These are not current limits. |
 | `/Info/MaxChargeVoltage`, `/Info/MaxChargeCellVoltage`, `/Info/BatteryLowVoltage`, `/Info/MaxChargeCurrent`, `/Info/MaxDischargeCurrent` | Unavailable. No driver-generated DVCC setpoints. |
-| `/Dc/0/Power`, `/ConsumedAmphours`, `/Voltages/Diff`, `/Voltages/Sum`, `/CurrentAvg`, `/TimeToGo` and midpoint values | Unavailable. Treat invalid D-Bus values as missing. |
+| `/Voltages/Sum`, `/CurrentAvg`, `/TimeToGo` and midpoint values | Unavailable. Treat invalid D-Bus values as missing. |
 
 The driver no longer produces history estimates, time-to-SoC values or average poll duration. The GUI plugin is unchanged. Pages that depend on computed values may be empty. Identity, device names, the default one-second poll, serial diagnostics, alarm decoding and reconnection checks remain. The driver sends no telemetry uploads.
 
 The explicit write interface retains `/Settings/ForceChargingOff`, `/Settings/ForceDischargingOff`, `/Settings/ResetSocTo` and `/Settings/ResetSocToApply`. Apply queues a hardware write. A legacy `SOC_CALCULATION = True` setting blocks Apply so a previously local operation cannot write to the BMS. Other retired calculation settings are ignored. No automatic reset occurs.
+
+## Rated capacity fallback
+
+For each battery the driver reads the first four bytes of Daly 0x50 in mAh at discovery and converts them to Ah. It retries a missing or invalid reply once. If both reads fail, the driver logs a warning and uses the shared per-battery value from `/data/apps/dbus-serialbattery-tfx/config.ini`. This adds no queries to the one-second poll. The fallback never substitutes for remaining capacity. Derived values with missing inputs stay unavailable.
+
+A new configuration includes the following setting. Edit the existing DEFAULT section to change it.
+
+```ini
+[DEFAULT]
+BATTERY_CAPACITY = 280
+```
+
+The default of 280 Ah applies to each BMS independently. Confirm it matches the battery label before use. A valid BMS value always takes priority. Updates preserve config.ini and a missing key inherits 280 from config.default.ini. Acceptable values are greater than zero and at most 5000 Ah. An explicitly empty value disables the fallback. Without both a serial identifier and a usable capacity, detection may fail because the driver cannot form an identifier.
 
 ## Run the current installer
 
@@ -51,9 +67,9 @@ The installer registers the service template and the serial-starter discovery ru
 
 ### GUI v2 pages on first installation
 
-A new config.ini sets `GUI_INSTALL_CUSTOMIZATIONS = True`. On Venus OS v3.80~21 and later the installer registers the packaged plugin at `/data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json`. It verifies the Qt resource and the four battery integrations for product ID 0xBA77 before publishing the file. A matching file is reused. A conflicting plugin or symbolic link stops setup without overwriting it. A failed serial registration removes only a newly published plugin. Older firmware gets serial support with a warning, without legacy GUI overlays.
+A new config.ini sets `GUI_INSTALL_CUSTOMIZATIONS = True`. On Venus OS v3.80~21 and later the installer registers the packaged plugin at `/data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json`. Before registration it checks the Qt resource for each QML filename and requires exactly one matching page URL and title key per page for product ID 0xBA77. It compares the installed file with the bundled plugin before enabling serial discovery. A matching file is reused. A conflicting plugin or symbolic link stops setup without overwriting it. A failed serial registration removes only a newly published plugin. Older firmware gets serial support with a warning, without legacy GUI overlays.
 
-After connection, check General, Cell Voltages, Settings and Time to SoC on the battery page in the local GUI v2 and the web interface. The installer does not replace system QML or the web build, and does not restart the GUI. Registration and display are separate checks.
+After connection, check General, Cell Voltages, Settings and Time to SoC on the battery page in the local GUI v2 and the web interface. The installer does not replace system QML or the web build, and does not restart the GUI. Registration and display are separate checks. Time to SoC is registered but the driver supplies no time estimates.
 
 Existing legacy paths, stale registration files or incomplete installations require inspection. The installer will not treat them as a clean system.
 
