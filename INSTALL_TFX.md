@@ -18,11 +18,32 @@ Menu 7 and `--tfx` detect whether the driver exists. No prior SerialBattery inst
 | `/Dc/0/Temperature` | Maximum temperature from Daly. Minimum and maximum values and sensor IDs are also available under `/System`. |
 | `/Io/AllowToCharge`, `/Io/AllowToDischarge` | Reported FET flags, blocked if offline or in configuration error. These are not current limits. |
 | `/Info/MaxChargeVoltage`, `/Info/MaxChargeCellVoltage`, `/Info/BatteryLowVoltage`, `/Info/MaxChargeCurrent`, `/Info/MaxDischargeCurrent` | Unavailable. No driver-generated DVCC setpoints. |
-| `/Voltages/Sum`, `/CurrentAvg`, `/TimeToGo` and midpoint values | Unavailable. Treat invalid D-Bus values as missing. |
+| `/Voltages/Sum` | Sum in V of the last complete, validated cell set from 0x95, rounded to 0.001 V. Formats 2 and 3 use `/Cell/Sum`. |
+| `/CurrentAvg` | Arithmetic mean in A of valid signed 0x90 readings in the past 30 seconds, rounded to 0.01 A before publishing. |
+| `/TimeToGo` and midpoint values | Unavailable. Treat invalid D-Bus values as missing. |
 
 The driver no longer produces history estimates, time-to-SoC values or average poll duration. The GUI plugin is unchanged. Pages that depend on computed values may be empty. Identity, device names, the default one-second poll, serial diagnostics, alarm decoding and reconnection checks remain. The driver sends no telemetry uploads.
 
 The explicit write interface retains `/Settings/ForceChargingOff`, `/Settings/ForceDischargingOff`, `/Settings/ResetSocTo` and `/Settings/ResetSocToApply`. Apply queues a hardware write. A legacy `SOC_CALCULATION = True` setting blocks Apply so a previously local operation cannot write to the BMS. Other retired calculation settings are ignored. No automatic reset occurs.
+
+## GUI readings and alarms
+
+The General page prefers the cell sum when available. The pack voltage at `/Dc/0/Voltage` and the power calculation still use 0x90. The current average uses samples before smoothing and starts with the first valid sample. Failed reads add no samples. Each BMS has its own window. An offline reset clears the window and the cell sum. No new serial requests or configuration keys are required.
+
+The driver uses [Daly UART/485 protocol 0x98](https://www.electronicscomp.com/image/catalog/Daly-UART_485-Communications-Protocol-V1.21-1.pdf#page=6) for the following additional read-only paths. Byte and bit indices start at zero.
+
+| Path | Source |
+| --- | --- |
+| `/Alarms/HighCellVoltage` | Byte 0 bits 0 and 1 |
+| `/Alarms/LowCellVoltage` | Byte 0 bits 2 and 3 |
+| `/Alarms/CellImbalance` | Byte 3 bits 0 and 1 |
+| `/Alarms/HighInternalTemperature` | Byte 4 bits 0 or 1, charge or discharge MOS overtemperature |
+| `/Alarms/BatteryTemperatureSensor` | Byte 5 bit 2, cell temperature sensor fault |
+| `/Alarms/InternalFailure` | Byte 4 mask 0xFC, byte 5 mask 0xFB or byte 6 mask 0x03, covering MOS sensor and switch faults, BMS electronics, communications and measurement failures |
+
+For two-level conditions, 1 means warning and 2 means alarm. Level 2 takes precedence. Active binary faults report 2. A valid clear bit pattern reports 0. A missing or malformed frame leaves the previous state intact until a valid update or offline reset. Pack voltage warnings and alarms use byte 0 bits 4–7 independently of cell voltage. Check downstream flows that previously relied on HighVoltage for cell warnings. BmsCable still tracks driver connectivity only.
+
+The battery temperature on `/Dc/0/Temperature` is the maximum from 0x92. MOS overtemperature indicates a fault and supplies no numeric MOS temperature. The plugin reads `/System/MOSTemperature` only if available.
 
 ## Rated capacity fallback
 

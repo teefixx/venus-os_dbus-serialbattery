@@ -75,3 +75,12 @@ All 119 tests passed with Python 3.14.6 and pytest 9.2.0 through commit f18f0d63
 - [f18f0d6](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/f18f0d636cd00becf8c9e99f72b849382b6bbbce) checks D-Bus product ID 0xBA77 and the bundled plugin in temporary installations using menu 7, --tfx and a local archive. Tests reject each missing page, an incorrect title, a duplicate, a wrong product ID and a corrupt resource. They cover existing plugins, late failure cleanup, update preservation and rollback with two simulated services.
 
 No live Venus OS installation, GUI rendering, physical RS485 or Node-RED flow test was performed. A registered Time to SoC page does not imply available forecasts.
+
+## Cell sum, average current and Daly alarms
+
+All 142 tests passed through [2129cb9](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/2129cb9f14793cfd6956bf5fd8d0cf991c9bf5f3) with Python 3.14.6 and pytest 9.2.0. Black 25.1.0 and Flake8 passed on the driver and TFX test files.
+
+- [3092b09](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/3092b0981f92f9ce0641abb07971ed7c4b9e53e3) covers missing, invalid and complete cell frames, three formats, 16 active cells with padding, irregular sampling, signed values, expiry, repeated publication, independent devices and offline reset. The simulated 16-cell cycle issued the same seven commands including balancing.
+- [2129cb9](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/2129cb9f14793cfd6956bf5fd8d0cf991c9bf5f3) exercises isolated warning and alarm bits, simultaneous levels, single-bit hardware faults, polarity inversion, unrelated flags, missing and malformed frames, clearing and offline reset. All 16 published alarm paths including BmsCable match bindings in the packaged GUI v2 General page.
+
+Tests used simulated serial and D-Bus data. No production changes, physical alarm triggering, GUI rendering or live temperature verification were performed.

@@ -2,7 +2,7 @@
 
 This branch supports serial Daly BMS devices at 9600 baud. Download [the current installer](INSTALL_TFX.md) and select option 7 for both first installation and updates.
 
-The driver smooths current and supplies power, consumed Ah and cell voltage spread to Node-RED at the default one-second interval. It does not generate charge limits. Review [the D-Bus paths and capacity fallback](INSTALL_TFX.md#direct-daly-data) before deploying. A fresh installation registers the four GUI v2 battery pages on supported firmware. Updates preserve the existing GUI.
+The driver supplies smoothed current, a 30-second current average, power, consumed Ah, cell voltage sum and spread, and Daly alarms at the default one-second interval. It does not generate charge limits. Review [the D-Bus paths and capacity fallback](INSTALL_TFX.md#direct-daly-data) before deploying. A fresh installation registers the four GUI v2 battery pages on supported firmware. Updates preserve the existing GUI.
 
 See [TFX changes](TFX_CHANGES.md) and [test results](TEST_RESULTS.md). The following history and upstream documentation describe the original project. Multi-protocol functionality is available on the upstream reference branch.
 
