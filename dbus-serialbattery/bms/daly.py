@@ -68,6 +68,8 @@ class Daly(Battery):
             LastSuccessDurationMs=-1,
         )
         self._next_balance = 0.0
+        self._next_mos = 0.0
+        self._mos_sensor_fault = False
         self._failed_cycles = 0
 
     # command bytes [StartFlag=A5][Address=40][Command=94][DataLength=8][8x fill bytes][checksum]
@@ -94,6 +96,9 @@ class Daly(Battery):
     LENGTH_POS = 3
     CURRENT_ZERO_CONSTANT = 30000
     TEMP_ZERO_CONSTANT = 40
+    MOS_INTERVAL = 5.0
+    # Leave room for the request delay, serial read granularity and GLib timer.
+    MOS_POLL_BUDGET = 0.35
 
     def test_connection(self):
         """
@@ -181,6 +186,12 @@ class Daly(Battery):
                 self.write_soc_and_datetime(ser)
             # Preserve explicit MOS control even on partial measurement failures.
             self.write_charge_discharge_mos(ser)
+            # Optional telemetry comes after the required readings and explicit writes.
+            if self.cell_count and started >= self._next_mos:
+                self.temperature_mos = None
+                if success and not self._mos_sensor_fault and monotonic() - started + self.MOS_POLL_BUDGET <= self.poll_interval / 1000:
+                    self._next_mos = started + self.MOS_INTERVAL
+                    self._refresh_mos_temperature(ser)
             return success
         except OSError:
             success = False
@@ -208,6 +219,22 @@ class Daly(Battery):
             if not self.keep_open or (self._failed_cycles and self._failed_cycles % 3 == 0):
                 self.disconnect()
 
+    def _decode_mos_temperature(self, raw):
+        # Some firmware reserves this byte. Do not show padding as -40 C.
+        if self._mos_sensor_fault or raw == 0 or raw > 125 + self.TEMP_ZERO_CONSTANT:
+            return None
+        return raw - self.TEMP_ZERO_CONSTANT
+
+    def _refresh_mos_temperature(self, ser):
+        """One short 0x94 read. Never reconfigure cells or retry during a live poll."""
+        try:
+            data = self.request_data(ser, self.command_status, timeout=0.15)
+        except OSError:
+            self.disconnect()
+            return
+        if data and len(data) == 8 and data[0] == self.cell_count:
+            self.temperature_mos = self._decode_mos_temperature(data[7])
+
     def read_status_data(self, ser):
         read_tries = 1
 
@@ -216,8 +243,8 @@ class Daly(Battery):
             read_tries += 1
             status_data = self.request_data(ser, self.command_status)
             # check if connection success
-            if status_data is False:
-                logger.debug("No data received in read_status_data()")
+            if not status_data or len(status_data) != 8:
+                logger.debug("No valid data received in read_status_data()")
                 continue
 
             try:
@@ -228,11 +255,14 @@ class Daly(Battery):
                     self.load_connected,
                     state,
                     self.charge_cycles,
-                ) = unpack_from(">BB??BHx", status_data)
+                    mos_raw,
+                ) = unpack_from(">BB??BHB", status_data)
             except Exception:
                 return False
 
             if cell_count > 0:
+                self.temperature_mos = self._decode_mos_temperature(mos_raw)
+                self._next_mos = monotonic() + self.MOS_INTERVAL
                 self.cell_count = cell_count
                 # D-Bus registers cell paths before the first voltage poll.
                 if len(self.cells) != self.cell_count:
@@ -291,6 +321,9 @@ class Daly(Battery):
         p.cell_imbalance = _level(difference, 0)
 
         # Single-bit hardware faults have no pre-alarm level.
+        self._mos_sensor_fault = bool(mos & 0x0C)
+        if self._mos_sensor_fault:
+            self.temperature_mos = None
         p.high_internal_temperature = 2 if mos & 0x03 else 0
         p.battery_temperature_sensor = 2 if system & 0x04 else 0
         # MOS sensor/switch faults, BMS electronics/communications (except the
@@ -588,7 +621,7 @@ class Daly(Battery):
         buffer[12] = sum(buffer[:12]) & 0xFF  # checksum calc
         return buffer
 
-    def request_data(self, ser, command, sentences_to_receive=1):
+    def request_data(self, ser, command, sentences_to_receive=1, *, timeout=0.5):
         # wait shortly, else the Daly is not ready and throws a lot of no reply errors
         # if you see a lot of errors, try to increase in steps of 0.005
         sleep(0.020)
@@ -601,7 +634,7 @@ class Daly(Battery):
 
         reply = bytearray()
         for i in range(sentences_to_receive):
-            next = self.read_sentence(ser, command)
+            next = self.read_sentence(ser, command, timeout=timeout)
             if not next:
                 logger.debug(f"request_data: bad reply no. {i}")
                 return False

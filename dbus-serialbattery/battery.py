@@ -72,7 +72,7 @@ class Battery:
         self.charge_fet = self.discharge_fet = None
         self.cell_min_no = self.cell_max_no = None
         self.cell_min_voltage = self.cell_max_voltage = None
-        self.temperature_1 = self.temperature_2 = None
+        self.temperature_1 = self.temperature_2 = self.temperature_mos = None
         self.temperature_min_id = self.temperature_max_id = None
         self.protection = Protection()
         for cell in self.cells:

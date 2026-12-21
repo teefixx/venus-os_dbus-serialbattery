@@ -23,10 +23,10 @@ class Bus(dict):
         pass
 
 
-def registered():
+def registered(mos_raw=0):
     device = Daly("/dev/ttyUSB0", 9600, b"@")
     device.custom_field = "serial"
-    device.request_data = Mock(return_value=pack(">BB??BHx", 3, 2, True, True, 0, 123))
+    device.request_data = Mock(return_value=pack(">BB??BHB", 3, 2, True, True, 0, 123, mos_raw))
     assert device.read_status_data(None)
     helper = DbusHelper(device)
     helper.setup_instance = Mock(return_value=True)
@@ -355,3 +355,107 @@ def test_unrelated_flags_and_polarity(monkeypatch):
     h.publish_dbus()
     alarms = {k: v for k, v in bus.items() if k.startswith("/Alarms/") and v}
     assert alarms == {"/Alarms/HighChargeCurrent": 2, "/Alarms/HighDischargeCurrent": 1}
+
+
+@pytest.mark.parametrize("raw,expected", [(0, None), (255, None), (166, None), (165, 125), (35, -5), (40, 0), (64, 24), (65, 25)])
+def test_mos_temperature_at_registration(raw, expected):
+    h, b, bus = registered(raw)
+    path = "/System/MOSTemperature"
+    assert bus[path] == expected and path not in bus.writable
+    assert bus["/History/ChargeCycles"] == 123
+    b.request_data.return_value = pack(">BBBBxxxx", 61, 1, 59, 2)
+    assert b.read_temperature_range_data(None)
+    h.publish_dbus()
+    assert bus[path] == expected
+    assert bus["/Dc/0/Temperature"] == 21 and bus["/System/MinCellTemperature"] == 19
+    b.init_values()
+    h.publish_dbus()
+    assert bus[path] is None
+
+
+def test_optional_mos_poll_and_recovery():
+    path = "/System/MOSTemperature"
+    with patch("bms.daly.monotonic", return_value=0) as clock, patch("bms.daly.open_serial_port") as port:
+        h, b, bus = registered(64)
+        cells = b.cells
+        other = registered(65)[2]
+        for name in ("soc_data", "fed_data", "cell_voltage_range_data", "temperature_range_data", "balance_state", "cells_volts"):
+            setattr(b, "read_" + name, Mock(return_value=True))
+        alarm = bytearray(8)
+        replies = iter([65, False, bytes(7), bytes(9), bytes([4]) + bytes(6) + bytes([63]), 0, 64, 66])
+        requests = []
+
+        def read(ser, cmd, **kwargs):
+            if cmd == b.command_alarm:
+                return alarm
+            assert cmd == b.command_status and kwargs == {"timeout": 0.15}
+            requests.append(clock.return_value)
+            reply = next(replies)
+            if type(reply) is int:
+                return pack(">BB??BHB", 3, 2, False, False, 0, 999, reply)
+            return reply
+
+        b.request_data.side_effect = read
+        loop = Mock()
+        # Good sample, missing or invalid frames, recovery, MOS sensor faults, recovery.
+        expected = [24] * 5 + [25] * 5 + [None] * 25 + [24] + [None] * 4 + [26]
+        for tick, value in enumerate(expected):
+            clock.return_value = tick
+            alarm[4] = {36: 4, 37: 8, 38: 1}.get(tick, 0)
+            h.publish_battery(loop)
+            loop.quit.assert_not_called()
+            assert bus[path] == value
+            assert bus["/Diagnostics/SuccessfulPolls"] == tick + 1
+            assert bus["/Diagnostics/FailedPolls"] == bus["/Alarms/BmsCable"] == 0
+            assert b.cells is cells and b.cell_count == 3 and b.charge_cycles == 123
+            assert other[path] == 25
+        assert requests == list(range(5, 41, 5))
+        assert b.read_balance_state.call_count == 9
+        assert port.call_count == 1
+
+
+def test_mos_refresh_budget_and_bad_checksum():
+    with patch("bms.daly.monotonic", return_value=0) as clock, patch("bms.daly.open_serial_port") as port, patch("bms.daly.sleep"):
+        h, b, bus = registered(64)
+        del b.request_data
+        for name in ("soc_data", "fed_data", "cell_voltage_range_data", "alarm_data", "temperature_range_data", "balance_state", "cells_volts"):
+            setattr(b, "read_" + name, Mock(return_value=True))
+        ser = port.return_value
+        ser.read_until.return_value = bytes([0xA5])
+        ser.read.return_value = bytes.fromhex("01 94 08 03 02 00 00 00 00 7B 41 00")
+        clock.return_value = 5
+
+        def slow_cells(ser):
+            clock.return_value = 5.8
+            return True
+
+        b.read_cells_volts.side_effect = slow_cells
+        assert b.refresh_data()
+        ser.write.assert_not_called()
+        assert b.temperature_mos is None
+        b.read_cells_volts.side_effect = None
+        clock.return_value = 6
+        h.publish_battery(Mock())
+        assert ser.write.call_count == 1 and ser.write.call_args.args[0][2] == 0x94
+        assert bus["/System/MOSTemperature"] is None
+        assert bus["/Diagnostics/ChecksumErrors"] == 1
+        assert bus["/Diagnostics/SuccessfulPolls"] == 2
+
+        def timeout(*args, **kwargs):
+            clock.return_value += 0.1
+            return b""
+
+        clock.return_value = 11
+        ser.read_until.side_effect = timeout
+        h.publish_battery(Mock())
+        assert ser.write.call_count == 2
+        assert bus["/Diagnostics/Timeouts"] == 1 and bus["/Diagnostics/FailedPolls"] == 0
+        assert bus["/System/MOSTemperature"] is None
+
+        clock.return_value = 16
+        ser.read_until.side_effect = None
+        data = bytes.fromhex("01 94 08 03 02 00 00 00 00 7B 41")
+        ser.read.return_value = data + bytes([(0xA5 + sum(data)) & 255])
+        h.publish_battery(Mock())
+        assert ser.write.call_count == 3
+        assert bus["/System/MOSTemperature"] == 25 and bus["/Diagnostics/SuccessfulPolls"] == 4

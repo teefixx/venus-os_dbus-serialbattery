@@ -612,6 +612,7 @@ class DbusHelper:
             "/Dc/0/Current": round(b.current, 2) if b.current is not None else None,
             "/Dc/0/Power": round(b.voltage * b.current, 2) if b.voltage is not None and b.current is not None else None,
             "/Dc/0/Temperature": b.temperature_2,
+            "/System/MOSTemperature": b.temperature_mos,
             "/System/Temperature1": b.temperature_1,
             "/System/Temperature2": b.temperature_2,
             "/System/Temperature1Name": utils.TEMPERATURE_1_NAME,
