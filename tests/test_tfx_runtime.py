@@ -156,9 +156,11 @@ def test_unavailable_port():
         assert b.diagnostics["FailedPolls"] == 1
 
 
-def test_serial_poll_and_16_cells_without_derived_data():
+def test_serial_poll_and_16_cells_with_node_red_values():
     b = battery()
-    b.capacity = 100
+    b.request_data = Mock(return_value=pack(">II", 100000, 3300))
+    assert b.read_capacity(None)
+    b.request_data.assert_called_once_with(None, bytes([0x50]))
     b.request_data = Mock(return_value=pack(">BB??BHx", 16, 2, True, True, 0, 101))
     assert b.read_status_data(None)
     del b.request_data
@@ -189,6 +191,9 @@ def test_serial_poll_and_16_cells_without_derived_data():
     data = h._dbusservice
     assert data["/Connected"] == 1 and data["/Dc/0/Current"] == -12.5
     assert data["/Capacity"] == 78.99 and data["/Soc"] == 85.4
+    assert data["/ConsumedAmphours"] == -21.01
+    assert data["/Dc/0/Power"] == -662.5
+    assert data["/Voltages/Diff"] == 0.020
     assert data["/System/MaxVoltageCellId"] == "C10"
     assert data["/Voltages/Cell16"] == 3.306 and len([p for p in data if p.startswith("/Voltages/Cell")]) == 16
     assert data["/Diagnostics/SuccessfulPolls"] == 1

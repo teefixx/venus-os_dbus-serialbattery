@@ -522,7 +522,7 @@ if [ -z "$1" ]; then
                 else
                     echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
                 fi
-                echo "Direct Daly measurements only. No calculated DVCC limits, power or consumed Ah."
+                echo "Daly readings with smoothed current, power, consumed Ah and cell spread. No calculated DVCC limits."
                 read -r -p "Continue with TFX? [y/N] " answer || exit 1
                 [[ "$answer" == [Yy] ]] || exit 0
                 version=tfx

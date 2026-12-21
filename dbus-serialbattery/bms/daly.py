@@ -126,7 +126,9 @@ class Daly(Battery):
         return result
 
     def get_settings(self, ser):
-        self.read_capacity(ser)
+        # Retry a missing rated-capacity frame once during discovery only.
+        if not self.read_capacity(ser):
+            self.read_capacity(ser)
         self.read_production_date(ser)
         # Without a serial code the inherited identifier needs a numeric capacity.
         # Retry detection instead of registering an invented identity.
@@ -248,9 +250,10 @@ class Daly(Battery):
             soc /= 10
             if not (8 <= voltage <= 70 and abs(current) < 1000 and 0 <= soc <= 100):
                 continue
-            # Only commit a complete valid sample, without smoothing.
+            # Seed from the first valid sample after startup or an offline reset.
+            # Keep full precision between polls and never update the filter on a bad frame.
             self.voltage = voltage
-            self.current = current
+            self.current = current if self.current is None else 0.1 * current + 0.9 * self.current
             self.soc = soc
             return True
         return False
@@ -450,6 +453,7 @@ class Daly(Battery):
         return True
 
     def read_capacity(self, ser):
+        """Read rated capacity from the first four bytes of Daly 0x50 (mAh)."""
         capa_data = self.request_data(ser, self.command_rated_params)
         # check if connection success
         if capa_data is False:

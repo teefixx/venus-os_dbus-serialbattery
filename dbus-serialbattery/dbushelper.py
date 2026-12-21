@@ -123,8 +123,6 @@ UNAVAILABLE_PATHS = (
     "/Info/MaxChargeCellVoltage",
     "/Info/MaxChargeCurrent",
     "/Info/MaxDischargeCurrent",
-    "/Dc/0/Power",
-    "/ConsumedAmphours",
     "/TimeToGo",
     "/CurrentAvg",
     "/Dc/0/MidVoltage",
@@ -438,8 +436,7 @@ class DbusHelper:
             self._dbusservice.add_path(path, None, writeable=False)
         if utils.BATTERY_CELL_DATA_FORMAT:
             prefix = "/Cell" if utils.BATTERY_CELL_DATA_FORMAT & 2 else "/Voltages"
-            for suffix in ("/Sum", "/Diff"):
-                self._dbusservice.add_path(prefix + suffix, None, writeable=False)
+            self._dbusservice.add_path(prefix + "/Sum", None, writeable=False)
 
         if utils.PUBLISH_CONFIG_VALUES:
             utils.publish_config_variables(self._dbusservice)
@@ -594,7 +591,7 @@ class DbusHelper:
             loop.quit()
 
     def measurements(self):
-        """Map decoded Daly fields to Venus paths. Only transport state is local."""
+        """Publish Daly data and the three derived readings used by Node-RED."""
         b = self.battery
         online = bool(b.online)
         values = {
@@ -606,9 +603,11 @@ class DbusHelper:
             "/System/NrOfModulesOffline": int(not online),
             "/Soc": b.soc,
             "/Capacity": b.capacity_remain,
+            "/ConsumedAmphours": -abs(round(b.capacity - b.capacity_remain, 3)) if b.capacity is not None and b.capacity_remain is not None else None,
             "/History/ChargeCycles": b.charge_cycles,
             "/Dc/0/Voltage": b.voltage,
-            "/Dc/0/Current": b.current,
+            "/Dc/0/Current": round(b.current, 2) if b.current is not None else None,
+            "/Dc/0/Power": round(b.voltage * b.current, 2) if b.voltage is not None and b.current is not None else None,
             "/Dc/0/Temperature": b.temperature_2,
             "/System/Temperature1": b.temperature_1,
             "/System/Temperature2": b.temperature_2,
@@ -631,6 +630,9 @@ class DbusHelper:
             values["/Alarms/" + name] = getattr(b.protection, field)
         fmt = utils.BATTERY_CELL_DATA_FORMAT
         if fmt:
+            low, high = b.cell_min_voltage, b.cell_max_voltage
+            diff_path = "/Cell/Diff" if fmt & 2 else "/Voltages/Diff"
+            values[diff_path] = round(high - low, 3) if high is not None and low is not None else None
             for number, cell in enumerate(b.cells, 1):
                 path = f"/Cell/{number}/Volts" if fmt & 2 else f"/Voltages/Cell{number}"
                 values[path] = cell.voltage

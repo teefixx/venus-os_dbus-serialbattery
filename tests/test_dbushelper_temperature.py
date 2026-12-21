@@ -36,7 +36,7 @@ def registered():
     return helper, device, helper._dbusservice
 
 
-def test_direct_fields_with_no_derived_values():
+def test_daly_fields_and_node_red_values():
     helper, b, bus = registered()
     frames = {
         b.command_soc: pack(">HHHH", 102, 0, 29875, 760),
@@ -53,6 +53,9 @@ def test_direct_fields_with_no_derived_values():
         helper.publish_battery(loop)
         assert bus["/Soc"] == 76 and bus["/Capacity"] == 45.234
         assert bus["/Dc/0/Voltage"] == 10.2 and bus["/Dc/0/Current"] == 12.5
+        assert bus["/Dc/0/Power"] == 127.5
+        assert bus["/Voltages/Diff"] == 0.444
+        assert bus["/ConsumedAmphours"] is None
         assert bus["/Dc/0/Temperature"] == 31
         assert bus["/System/MinCellTemperature"] == 13 and bus["/System/MaxCellTemperature"] == 31
         assert bus["/System/MinTemperatureCellId"] == 3 and bus["/System/MaxTemperatureCellId"] == 5
@@ -64,9 +67,10 @@ def test_direct_fields_with_no_derived_values():
         assert bus["/Alarms/LowSoc"] == bus["/Alarms/HighVoltage"] == bus["/Alarms/HighChargeTemperature"] == 2
         frames[b.command_soc] = pack(">HHHH", 103, 0, 33000, 415)
         helper.publish_battery(loop)
-        assert bus["/Dc/0/Current"] == -300 and bus["/Soc"] == 41.5
+        assert bus["/Dc/0/Current"] == -18.75 and bus["/Soc"] == 41.5
+        assert bus["/Dc/0/Power"] == -193.12
         assert bus["/Diagnostics/SuccessfulPolls"] == 2
-        for path in (*UNAVAILABLE_PATHS, "/Voltages/Diff", "/Voltages/Sum"):
+        for path in (*UNAVAILABLE_PATHS, "/Voltages/Sum"):
             assert bus[path] is None and path not in bus.writable
         assert bus.writable == {
             "/CustomName",
@@ -115,3 +119,55 @@ def test_offline_withdraws_permissions():
     b.init_values()
     helper.publish_dbus()
     assert bus["/Io/AllowToCharge"] == bus["/Io/AllowToDischarge"] == 0
+
+
+@pytest.mark.parametrize("fmt, path", [(1, "/Voltages/Diff"), (2, "/Cell/Diff"), (3, "/Cell/Diff")])
+def test_zero_readings_and_missing_inputs(monkeypatch, fmt, path):
+    monkeypatch.setattr("utils.BATTERY_CELL_DATA_FORMAT", fmt)
+    h, b, bus = registered()
+    b.voltage, b.current = 53.2, 0.0
+    b.cell_min_voltage = b.cell_max_voltage = 3.32
+    b.capacity = b.capacity_remain = 280.0
+    h.publish_dbus()
+    assert bus[path] == bus["/ConsumedAmphours"] == bus["/Dc/0/Power"] == 0
+    b.capacity_remain = 0.0
+    h.publish_dbus()
+    assert bus["/ConsumedAmphours"] == -280
+    b.capacity_remain = 280.001
+    h.publish_dbus()
+    assert bus["/ConsumedAmphours"] == -0.001
+    b.init_values()
+    h.publish_dbus()
+    assert all(bus[key] is None for key in (path, "/ConsumedAmphours", "/Dc/0/Power", "/Dc/0/Current"))
+
+
+def test_smoothing_is_per_device_and_survives_invalid_frames():
+    h, b, bus = registered()
+    other = Daly("/dev/ttyUSB1", 9600, b"@")
+
+    def sample(device, current):
+        device.request_data = Mock(return_value=pack(">HHHH", 532, 0, 30000 - 10 * current, 750))
+        assert device.read_soc_data(None)
+
+    sample(b, -20)
+    sample(other, 40)
+    h.publish_dbus()
+    assert bus["/Dc/0/Power"] == -1064
+    b.request_data.return_value = bytes(8)
+    assert not b.read_soc_data(None)
+    assert b.current == -20
+    sample(b, 0)
+    assert b.current == -18 and other.current == 40
+    sample(b, 0)
+    assert b.current == pytest.approx(-16.2)
+    b.init_values()
+    sample(b, 23)
+    assert b.current == 23
+
+
+def test_capacity_retry_only_at_discovery():
+    b = Daly("mock", 9600, b"@")
+    b.request_data = Mock(side_effect=[False, pack(">II", 280000, 3300), False])
+    assert b.get_settings(None)
+    assert b.capacity == 280
+    assert [call.args[1] for call in b.request_data.call_args_list] == [bytes([0x50]), bytes([0x50]), bytes([0x53])]
