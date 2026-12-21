@@ -36,7 +36,6 @@ def install(tmp_path):
     package = root / "venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
     for name in (
         "install.sh",
-        "tfx-legacy.sha256",
         "restart.sh",
         "disable.sh",
         "uninstall.sh",
@@ -73,7 +72,17 @@ def install(tmp_path):
 
     shim("df", 'echo header; echo "disk 999 1 998"')
     shim("curl", 'if [[ "$1" == -s ]]; then echo dummy; else cp "$ROOT/archive.tgz" "${!#}"; fi')
-    shim("svc", '[[ "$1" == -t && "$2" == "$ROOT/service/dbus-serialbattery.ttyUSB0" ]] || exit 1; touch "$ROOT/restarted"')
+    shim(
+        "svc",
+        """
+[[ "$1" == -t && "$2" == "$ROOT/service/dbus-serialbattery.ttyUSB"[01] ]] || exit 1
+echo "${2##*.}" >> "$ROOT/restarted"
+if [[ "$2" == *.ttyUSB1 && -f "$ROOT/fail-once" ]]; then
+    mv "$ROOT/fail-once" "$ROOT/failed"
+    exit 1
+fi
+""",
+    )
     write(
         root / "bin/dbus.py",
         """
@@ -81,13 +90,16 @@ import os
 from pathlib import Path
 class SystemBus:
     def get_name_owner(self, name):
-        return str((Path(os.environ['ROOT'])/'restarted').exists())
+        port = name.split('.')[-1]
+        log = Path(os.environ['ROOT'])/'restarted'
+        count = log.read_text().splitlines().count(port) if log.exists() else 0
+        return f'{port}_{count}'
     def get_object(self, owner, path):
         return owner
 class Interface:
-    def __init__(self, *args): pass
+    def __init__(self, owner, interface): self.instance = int(owner.split('_')[0][-1]) + 1
     def GetItems(self, timeout):
-        values = {'/DeviceInstance':1, '/Connected':1, '/Alarms/BmsCable':0, '/ProductName':'Daly',
+        values = {'/DeviceInstance':self.instance, '/Connected':1, '/Alarms/BmsCable':0, '/ProductName':'Daly',
                   '/Soc':50, '/Dc/0/Voltage':53, '/System/NrOfCellsPerBattery':16,
                   '/Diagnostics/SuccessfulPolls':4, '/Diagnostics/ConsecutiveFailures':0}
         values.update({'/Voltages/Cell%d'%i:3.2 for i in range(1,17)})
@@ -201,35 +213,25 @@ def test_serial_daly_package():
 
 
 @pytest.mark.parametrize("restart_fails", [False, True])
-def test_cleanup_after_health_checks(tmp_path, install, restart_fails):
-    import hashlib
-
-    run, package, shim = install
+def test_two_daly_update_preserves_other_files_and_backups(tmp_path, install, restart_fails):
+    run, package, _ = install
     run()
     app = tmp_path / APP
-    assert not (app / "tfx-legacy.sha256").exists()
-    (tmp_path / "service/dbus-serialbattery.ttyUSB0").mkdir(parents=True)
-    old = "previous package"
-    digest = hashlib.sha256(old.encode()).hexdigest()
-    manifest = package / "tfx-legacy.sha256"
-    files = ("standalone_serialbattery.py", "standalone_serialbattery_test.py", "bms/jkbms_pb.py", "ext/unused/test.zip", "utils_can.py", "ext/link/custom.py")
-    rows = [row for row in manifest.read_text().splitlines() if row[66:] not in files]
-    write(manifest, "\n".join(rows + [digest + "  " + name for name in files]) + "\n")
-    for name in files[:4]:
-        write(app / name, old)
-    write(app / "utils_can.py", "user modified")
-    write(tmp_path / "external/custom.py", old)
-    (app / "ext/link").symlink_to(tmp_path / "external", target_is_directory=True)
-    write(app / "bms/local.py", old)
+    for port in ("ttyUSB0", "ttyUSB1"):
+        (tmp_path / "service" / f"dbus-serialbattery.{port}").mkdir(parents=True)
+    previous = tmp_path / "data/tfx-backup-previous/dbus-serialbattery/config.ini"
+    write(previous, "prior backup")
     write(app / "utils.py", "# old\n")
+    write(app / "local.txt", "local")
+    write(app / "custom-gui-install.sh", "# local helper")
     if restart_fails:
-        shim("svc", "exit 1")
-    run(fail=restart_fails)
-    backup = next((tmp_path / "data").glob("tfx-backup-*/dbus-serialbattery"))
-    for name in files[:4]:
-        assert (backup / name).read_text() == old
-        assert (app / name).exists() == restart_fails
-    assert (app / "utils_can.py").read_text() == "user modified"
-    assert (app / "bms/local.py").read_text() == old
-    assert (tmp_path / "external/custom.py").read_text() == old
-    assert (app / "utils.py").read_text() == ("# old\n" if restart_fails else "# fixture\n")
+        write(tmp_path / "fail-once", "")
+    run(fail=restart_fails, cli=True)
+    sequence = ["ttyUSB0", "ttyUSB1"]
+    assert (tmp_path / "restarted").read_text().splitlines() == sequence + (sequence[::-1] if restart_fails else [])
+    assert previous.read_text() == "prior backup"
+    (backup,) = (tmp_path / "data").glob("tfx-backup-*/dbus-serialbattery/utils.py")
+    assert backup.read_text() == "# old\n"
+    assert (app / "utils.py").read_text() == (backup if restart_fails else package / "utils.py").read_text()
+    assert (app / "local.txt").read_text() == "local"
+    assert (app / "custom-gui-install.sh").read_text() == "# local helper"

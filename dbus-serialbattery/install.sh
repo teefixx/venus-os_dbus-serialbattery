@@ -254,7 +254,6 @@ install_tfx() (
     for script in install enable disable restart uninstall custom-gui-install custom-gui-uninstall; do
         bash -n "$source/$script.sh"
     done
-    test -s "$source/tfx-legacy.sha256"
     grep -q "^install_tfx()" "$source/install.sh"
     if (( first )); then
         printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$source/config.ini"
@@ -266,7 +265,6 @@ m = runpy.run_path("dbus-serialbattery.py")
 if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
     raise SystemExit("Invalid serial Daly configuration")')
     if (( first )); then
-        rm "$source/tfx-legacy.sha256"
         tfx_first_install "$source" "$app" "$work"
         exit 0
     fi
@@ -282,7 +280,6 @@ if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
     echo "Verified backup: $backup/dbus-serialbattery"
     python3 -B - "$app" "$source" "$backup/dbus-serialbattery" <<'TFX_UPDATE'
 import fcntl
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -296,77 +293,6 @@ app, source, backup = map(Path, sys.argv[1:])
 lock = os.open(app, os.O_RDONLY)
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 files = "bms/daly.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh utils.py".split()
-# The migration inventory comes from the previous TFX tree, not the live system.
-# Unknown files, local changes, links, GUI files and configuration are never swept.
-def digest(path):
-    sha = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(131072), b""):
-            sha.update(chunk)
-    return sha.hexdigest()
-
-
-helpers = set("enable.sh disable.sh restart.sh uninstall.sh custom-gui-install.sh custom-gui-uninstall.sh".split())
-obsolete = set("standalone_README.md standalone_helper.py standalone_serialbattery.py standalone_serialbattery_test.py aiobmsble_scan_batteries.py utils_can.py utils_ble.py".split())
-inventory = {}
-for line in (source / "tfx-legacy.sha256").read_text().splitlines():
-    expected, name = line.split("  ", 1)
-    rel = Path(name)
-    if (str(rel) != name or rel.is_absolute() or ".." in rel.parts or name in files or name in inventory
-            or not (name in helpers or name in obsolete or name.startswith(("bms/", "ext/")))):
-        raise ValueError("Invalid migration path: " + name)
-    inventory[name] = expected
-
-if not helpers.issubset(inventory):
-    raise ValueError("Incomplete migration inventory")
-pending = []
-keep_web = False
-for name, expected in inventory.items():
-    live, saved, incoming = app / name, backup / name, source / name
-    if not live.exists() and not live.is_symlink():
-        continue
-    regular = all(p.is_file() and p.resolve() == p for p in (live, saved))
-    if name in helpers and regular and live.read_bytes() == incoming.read_bytes():
-        continue
-    if not regular or digest(live) != expected or digest(saved) != expected:
-        print("Preserving non-standard file:", name)
-        if name in ("enable.sh", "custom-gui-install.sh"):
-            keep_web = True
-        continue
-    if name in helpers:
-        files.append(name)
-    elif not incoming.exists():
-        pending.append(name)
-
-
-def prune():
-    count = size = 0
-    parents = set()
-    for name in pending:
-        if keep_web and name.startswith("ext/venus-os_dbus-serialbattery_gui-v2/"):
-            continue
-        path = app / name
-        try:
-            if path.resolve() != path or not path.is_file() or digest(path) != inventory[name]:
-                print("Preserving changed file:", name)
-                continue
-            length = path.stat().st_size
-            path.unlink()
-            count += 1
-            size += length
-            parent = path.parent
-            while parent != app:
-                parents.add(parent)
-                parent = parent.parent
-        except OSError as exc:
-            print("Cleanup skipped:", name, exc)
-    for parent in sorted(parents, key=lambda p: len(p.parts), reverse=True):
-        try:
-            parent.rmdir()  # Only empty directories left by this migration.
-        except OSError:
-            pass
-    print("Removed %d obsolete files (%.2f MiB). Verified backup retained." % (count, size / 1048576))
-
 
 for root in (app, source, backup):
     if (root / "bms").is_symlink():
@@ -483,8 +409,6 @@ except BaseException:
     for service in reversed(started):
         restart(service, False)
     raise
-# No obsolete files are removed until all restarts and verification have passed.
-prune()
 TFX_UPDATE
     echo "Installed teefixx/tfx-custom. All detected Daly services online."
 )
@@ -562,7 +486,7 @@ if [ -z "$1" ]; then
                 ;;
             "TFX - teefixx/tfx-custom (automatic install or update)")
                 if [[ -e /data/apps/dbus-serialbattery ]]; then
-                    echo "Back up, update and restart Daly services one at a time, then remove verified legacy files."
+                    echo "Back up, update and restart Daly services one at a time."
                 else
                     echo "First install with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check battery limits before connecting."
                 fi
