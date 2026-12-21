@@ -83,7 +83,11 @@ The active directory is `/data/apps/dbus-serialbattery-tfx`. Backups are separat
 
 Menu 7 uses only `/data/apps/dbus-serialbattery-tfx` to choose between a new installation and an update. An inactive `/data/apps/dbus-serialbattery` directory can stay in place. The TFX installer never moves it or imports its configuration, scripts or files.
 
-The two drivers share serial service names. An existing boot entry for the old driver, a service template, a serial discovery rule or a running service can prevent a new installation. Resolve any registration conflict separately before installing. The installer leaves the other driver's registrations intact.
+The two drivers share serial service names. Old boot entries, conflicting discovery rules and unknown service scripts still block setup.
+
+After uninstall, option 7 automatically replaces verified SerialBattery launchers left under `/service` for numbered ttyUSB, ttyACM, ttyAMA and ttyS ports. It accepts directories and Venus links to the same service name under `/var/volatile/services`. Both executable scripts must match the package, allowing the previous app path in the launcher. Each dated backup includes `services/<name>/run`, `log/run` and the observed state. Keep this backup until every expected port is online.
+
+The installer stops running matches before replacing their launchers and preserves supervisor state files and service links. If registration fails it attempts to restore changed scripts and resume previously running services. After registration, serial-starter manages discovery. Check each online port before relying on battery data. Startup failure leaves the installation available for diagnosis.
 
 ### First install after uninstalling the previous driver
 
