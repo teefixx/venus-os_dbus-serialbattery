@@ -95,3 +95,12 @@ Commit c6e508ac66094dca67f3cc75ea25ce7bd86e9833 changes option 7 in dbus-serialb
 
 - 7a086066105fdb003d82353718af9254f9645269 updates dbus-serialbattery/install.sh and tests/test_tfx_gui_install.py. First installation previously ignored the previous driver's configuration. Import and back up that file when present. Updates validate and keep the active TFX settings. Keep these rules when merging upstream installer changes.
 - 81ab33bbd28200d207f3ecbfa3f0e3d84f0fadd3 updates the same files. A dangling legacy GUI activation link blocked first installation. Record and replace only that exact obsolete link with a real plugin directory. Keep the guard for other links and restore the old link on registration failure. This handles the legacy layout without changing upstream or the QML resources.
+
+
+## Supervised startup, logging and upstream GUI v2 registration
+
+Compared against mr-manuel master at 99833373ffcf442e61800805393c1118db093bdf.
+
+- be44b3d0d4ac590540b81ea1abf58a7b1fda2ee6 restores stopped supervised services and detects multilog writing to a deleted file. install.sh and restart.sh use svc down/up with per-device checks. disable.sh and uninstall.sh stop verified loggers before optional cleanup. This keeps the upstream supervisor workflow scoped to identified services.
+- 91faea7c53f0e29439968b58ebf2ad9fa0173921 restores the upstream plugin name and Qt resource directory in qml/plugin/v3.80_21.json and both GUI helpers while retaining the TFX pages.
+- 9170a102f32af70cdda76831eef947acb5ab4a63 prevents a scan of an empty new plugin directory in install.sh and adds guarded migration of the previous stock plugin. See INSTALL_TFX.md for backup and recovery. Regression tests are in tests/test_tfx_gui_install.py.

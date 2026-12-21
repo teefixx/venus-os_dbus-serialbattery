@@ -116,3 +116,10 @@ Revision c6e508ac66094dca67f3cc75ea25ce7bd86e9833 passed all 179 tests, bash syn
 Revision 7a086066105fdb003d82353718af9254f9645269 passed 185 tests. The installer tests cover exact copies, active configuration priority, unrelated loose files, explicit USB settings, invalid input and backups. A synthetic configuration also loaded correctly with the actual utils.py parser.
 
 Revision 81ab33bbd28200d207f3ecbfa3f0e3d84f0fadd3 passed 190 tests. The five added cases cover a dangling legacy link with two stopped services, rollback, a foreign target, a live target and a changed target. Bash syntax, Black and Flake8 passed for the relevant files. These are isolated tests with simulated service control and D-Bus. No installation or hardware startup was performed.
+
+
+## Supervised startup, logging and upstream GUI v2 registration
+
+Code through 9170a102f32af70cdda76831eef947acb5ab4a63. All 206 pytest cases passed, including simulated supervised service recovery, stale and stopped loggers, port conflicts, failed restarts, uninstall sequencing, GUI migration, customized registrations and conflicts. Bash syntax checks passed for driver shell scripts. Black and Flake8 passed for tests/test_tfx_gui_install.py.
+
+Qt 6.12.1 registered the bundled resource, opened all four QML files under :/dbus-serialbattery/ and loaded eight translation catalogs. This validates resource access. Physical serial traffic, the installed Venus OS supervisor, local rendering and web rendering still require verification after deployment.
