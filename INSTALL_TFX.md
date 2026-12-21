@@ -85,6 +85,14 @@ Menu 7 uses only `/data/apps/dbus-serialbattery-tfx` to choose between a new ins
 
 The two drivers share serial service names. An existing boot entry for the old driver, a service template, a serial discovery rule or a running service can prevent a new installation. Resolve any registration conflict separately before installing. The installer leaves the other driver's registrations intact.
 
+### First install after uninstalling the previous driver
+
+An old service template can reappear when overlay-fs mounts the service directory. If setup stopped after the overlay helper printed `done.`, download the current installer and select option 7 again. Check for the final `TFX installed for serial discovery` message. This confirms registration only.
+
+The installer accepts a leftover template only when the old app path is absent, the service and discovery checks pass, and the two regular executable scripts match the package exactly apart from the previous launcher path. Extra files, symlinks or modified scripts stop setup. The dated settings backup includes `service-template/run` and `service-template/log/run`. Only the launcher is replaced. On a handled failure the installer attempts to put the original launcher back. Shared overlay settings can remain active.
+
+An external copy of `config.ini` in `/data/apps/` remains untouched. Menu 7 creates a new configuration on first installation. Review the settings before relying on battery data.
+
 TFX USB releases use the same installer via `--tfx-local` with `/tmp/venus-data.tar.gz`. A USB config.ini can supply the initial configuration. An update retains the installed configuration.
 
 ## Clean Venus OS system

@@ -94,3 +94,9 @@ All 152 tests passed on [87aefb2](https://github.com/teefixx/venus-os_dbus-seria
 - Offline replay of two recorded 0x94 and 0x92 response pairs produced distinct MOS and battery readings with matching cycle counts. Inspection of the packaged Qt resource confirmed the General page reads `/System/MOSTemperature` as Celsius.
 
 The tests used simulated serial ports and D-Bus. Live timing, rendering and the firmware-specific sensor identity remain unverified. No production deployment was performed.
+
+## Orphaned service template on first installation
+
+[bfdcb5f](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/bfdcb5f174cadf0f706c2c108d020b8c829b875a) passed 164 offline tests, Bash syntax validation and Black and Flake8 checks on tests/test_tfx_gui_install.py. The original installer failed the four new acceptance and rollback scenarios. The corrected version passed those scenarios with the template already visible and with the simulated overlay revealing it during setup. Eight additional cases reject a previous app directory, custom launcher, altered logger, extra file, symlink, active service, existing discovery rule or service appearing during setup. The checks also cover preserving a separate config.ini and avoiding service restarts.
+
+The packaged launcher with the previous path and the unchanged logger passed a separate byte comparison. No live mount, installation or hardware test of the fix was performed.
