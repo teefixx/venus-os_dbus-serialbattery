@@ -9,6 +9,7 @@ from utils import (
     get_connection_error_message,
     open_serial_port,
     logger,
+    BATTERY_CAPACITY,
     INVERT_CURRENT_MEASUREMENT,
     MIN_CELL_VOLTAGE,
     MAX_CELL_VOLTAGE,
@@ -127,11 +128,14 @@ class Daly(Battery):
 
     def get_settings(self, ser):
         # Retry a missing rated-capacity frame once during discovery only.
-        if not self.read_capacity(ser):
-            self.read_capacity(ser)
+        if not self.read_capacity(ser) and not self.read_capacity(ser):
+            self.capacity = BATTERY_CAPACITY
+            if self.capacity is not None:
+                logger.warning("Daly 0x50 unavailable on %s, using BATTERY_CAPACITY = %s Ah", self.port, self.capacity)
+            else:
+                logger.warning("Daly 0x50 unavailable on %s, capacity fallback disabled", self.port)
         self.read_production_date(ser)
-        # Without a serial code the inherited identifier needs a numeric capacity.
-        # Retry detection instead of registering an invented identity.
+        # Without a serial code, the identifier requires a numeric capacity.
         return bool(self.custom_field) or self.capacity is not None
 
     def disconnect(self):
@@ -455,19 +459,13 @@ class Daly(Battery):
     def read_capacity(self, ser):
         """Read rated capacity from the first four bytes of Daly 0x50 (mAh)."""
         capa_data = self.request_data(ser, self.command_rated_params)
-        # check if connection success
-        if capa_data is False:
-            logger.debug("No data received in read_capacity()")
+        if not capa_data or len(capa_data) != 8:
             return False
-
-        capacity, _ = unpack_from(">LL", capa_data)
-
-        if capacity > 0:
-            self.capacity = capacity / 1000
-            return True
-        else:
-            self.capacity = None
+        capacity_mah = unpack_from(">I", capa_data)[0]
+        if not 0 < capacity_mah <= 5_000_000:
             return False
+        self.capacity = capacity_mah / 1000
+        return True
 
     def read_production_date(self, ser):
         production = self.request_data(ser, self.command_batt_details)

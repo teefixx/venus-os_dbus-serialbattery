@@ -171,3 +171,31 @@ def test_capacity_retry_only_at_discovery():
     assert b.get_settings(None)
     assert b.capacity == 280
     assert [call.args[1] for call in b.request_data.call_args_list] == [bytes([0x50]), bytes([0x50]), bytes([0x53])]
+
+
+@pytest.mark.parametrize("reply", [False, bytes(8), b"bad", pack(">II", 5000001, 3200)])
+@pytest.mark.parametrize("fallback", [280, 314.5, None])
+def test_capacity_fallback_for_node_red(monkeypatch, reply, fallback):
+    monkeypatch.setattr("bms.daly.BATTERY_CAPACITY", fallback)
+    b = Daly("mock", 9600, b"@")
+    b.custom_field = "serial"
+    b.request_data = Mock(side_effect=[reply, reply, False])
+    assert b.get_settings(None)
+    assert b.capacity == fallback
+    b.capacity_remain = 230
+    h = DbusHelper(b)
+    h.setup_instance = Mock(return_value=True)
+    h.settings = {"CustomName": "Test"}
+    h._dbusservice = Bus()
+    assert h.setup_vedbus()
+    assert h._dbusservice["/InstalledCapacity"] == fallback
+    assert h._dbusservice["/ConsumedAmphours"] == (230 - fallback if fallback is not None else None)
+
+
+def test_rated_capacity_wins_on_first_try(monkeypatch):
+    monkeypatch.setattr("bms.daly.BATTERY_CAPACITY", 280)
+    b = Daly("mock", 9600, b"@")
+    b.request_data = Mock(side_effect=[pack(">II", 304250, 3200), False])
+    assert b.get_settings(None)
+    assert b.capacity == 304.25
+    assert [call.args[1] for call in b.request_data.call_args_list] == [bytes([0x50]), bytes([0x53])]

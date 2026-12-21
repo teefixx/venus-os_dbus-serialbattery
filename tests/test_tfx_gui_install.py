@@ -144,7 +144,9 @@ def test_first_install(tmp_path, install, version):
     plugin = tmp_path / PLUGIN
     assert plugin.read_bytes() == (DRIVER / RESOURCE).read_bytes()
     assert plugin.stat().st_mode & 0o777 == 0o644
-    assert "GUI_INSTALL_CUSTOMIZATIONS = True" in (tmp_path / APP / "config.ini").read_text()
+    config = (tmp_path / APP / "config.ini").read_text()
+    assert "GUI_INSTALL_CUSTOMIZATIONS = True" in config
+    assert "BATTERY_CAPACITY = 280" in config.splitlines()
 
 
 def test_older_firmware_reports_missing_api(tmp_path, install):
@@ -183,6 +185,7 @@ def test_update_never_installs_or_replaces_gui(tmp_path, install, custom):
     app = tmp_path / APP
     plugin = tmp_path / PLUGIN
     if custom:
+        write(app / "config.ini", "[DEFAULT]\nBATTERY_CAPACITY = 301.5\n")
         write(plugin, "local customization")
     else:
         plugin.unlink()

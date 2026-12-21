@@ -76,7 +76,7 @@ custom_config.read(custom_config_file_path)
 # Accept known upstream keys in existing config.ini files without loading their values.
 _IGNORED_KEYS = frozenset(
     """
-AUTO_RESET_SOC BATTERY_CAPACITY BLUETOOTH_BMS BLUETOOTH_FORCE_RESET_BLE_STACK BLUETOOTH_USE_POLLING BLUETOOTH_USE_USB
+AUTO_RESET_SOC BLUETOOTH_BMS BLUETOOTH_FORCE_RESET_BLE_STACK BLUETOOTH_USE_POLLING BLUETOOTH_USE_USB
 CAN_PORT CCCM_CV_ENABLE CCCM_SOC_ENABLE CCCM_T_ENABLE CCCM_T_MOSFET_ENABLE CCL_RECOVERY_HOLD_SEC
 CCL_RECOVERY_RATE_A_PER_SEC CELL_VOLTAGES_WHILE_CHARGING CELL_VOLTAGES_WHILE_DISCHARGING
 CHARGE_CURRENT_RECOVERY_THRESHOLD_PERCENT CHARGE_MODE CURRENT_MEASURED_BY_USER CURRENT_REPORTED_BY_BMS CVCM_ENABLE
@@ -238,6 +238,16 @@ if not BLOCK_ON_DISCONNECT:
 # --------- BMS Cable Alarm ---------
 BMS_CABLE_ALARM: bool = get_bool_from_config("DEFAULT", "BMS_CABLE_ALARM")
 # --------- Additional settings ---------
+# Applied only when both attempts to read Daly rated capacity fail.
+BATTERY_CAPACITY: Optional[float] = None
+if config["DEFAULT"].get("BATTERY_CAPACITY", "").strip():
+    capacity_ah = get_float_from_config("DEFAULT", "BATTERY_CAPACITY")
+    if 0 < capacity_ah <= 5000:
+        BATTERY_CAPACITY = capacity_ah
+    else:
+        errors_in_config.append("BATTERY_CAPACITY must be blank or greater than 0 and at most 5000 Ah.")
+    del capacity_ah
+
 BMS_TYPE: List[str] = get_list_from_config("DEFAULT", "BMS_TYPE", str)
 EXCLUDED_DEVICES: List[str] = get_list_from_config("DEFAULT", "EXCLUDED_DEVICES", str)
 POLL_INTERVAL: Union[float, None] = float(config["DEFAULT"]["POLL_INTERVAL"]) * 1000 if config["DEFAULT"]["POLL_INTERVAL"] else None

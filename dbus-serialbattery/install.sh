@@ -287,7 +287,7 @@ install_tfx() (
     if (( first )) && [[ -n "${2:-}" ]]; then
         cp "$2" "$source/config.ini"
     elif (( first )); then
-        printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$source/config.ini"
+        printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' '; Fallback in Ah per battery if Daly 0x50 fails. Blank disables it.' 'BATTERY_CAPACITY = 280' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$source/config.ini"
     else
         cp "$app/config.ini" "$source/config.ini"
     fi

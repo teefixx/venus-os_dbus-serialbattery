@@ -139,7 +139,8 @@ def test_one_shot():
         assert timer.call_count == 2
 
 
-def test_no_fallback_identity_without_capacity():
+def test_no_fallback_identity_without_capacity(monkeypatch):
+    monkeypatch.setattr("bms.daly.BATTERY_CAPACITY", None)
     b = battery()
     b.request_data = Mock(return_value=False)
     assert not b.get_settings(None)
@@ -208,3 +209,25 @@ def test_old_calculation_keys_do_not_load_algorithms(tmp_path):
     config = runpy.run_path(str(tmp_path / "utils.py"))
     assert config["validate_config_values"]()
     assert not {"CVCM_ENABLE", "CCCM_SOC_ENABLE", "HISTORY_ENABLE", "TIME_TO_SOC_POINTS", "calc_linear_relationship"}.intersection(config)
+
+
+def test_capacity_config(tmp_path):
+    import shutil
+
+    for name in ("config.default.ini", "utils.py"):
+        shutil.copy(Path(utils.__file__).parent / name, tmp_path)
+    for entry, expected, valid in [
+        ("", 280.0, True),
+        ("BATTERY_CAPACITY = 314.5", 314.5, True),
+        ("BATTERY_CAPACITY =", None, True),
+        ("BATTERY_CAPACITY = 0", None, False),
+        ("BATTERY_CAPACITY = -1", None, False),
+        ("BATTERY_CAPACITY = 5001", None, False),
+        ("BATTERY_CAPACITY = nan", None, False),
+        ("BATTERY_CAPACITY = inf", None, False),
+        ("BATTERY_CAPACITY = invalid", None, False),
+    ]:
+        (tmp_path / "config.ini").write_text("[DEFAULT]\n" + entry + "\n")
+        config = runpy.run_path(str(tmp_path / "utils.py"))
+        assert config["validate_config_values"]() is valid
+        assert config["BATTERY_CAPACITY"] == expected

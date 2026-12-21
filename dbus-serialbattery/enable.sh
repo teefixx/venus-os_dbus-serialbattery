@@ -9,7 +9,7 @@ if (( $(versionStringToNumber "$(head -n 1 /opt/victronenergy/version)") < $(ver
     exit 1
 fi
 if [[ ! -f "$app/config.ini" ]]; then
-    printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$app/config.ini"
+    printf '%s\n' '[DEFAULT]' 'BMS_TYPE = Daly' '; Fallback in Ah per battery if Daly 0x50 fails. Blank disables it.' 'BATTERY_CAPACITY = 280' 'GUI_INSTALL_CUSTOMIZATIONS = True' > "$app/config.ini"
 fi
 grep -q 'exec multilog' "$app/service/log/run"
 chmod +x "$app/start-serialbattery.sh" "$app/service/run" "$app/service/log/run"
