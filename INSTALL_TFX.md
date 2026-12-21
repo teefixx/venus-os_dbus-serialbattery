@@ -13,7 +13,7 @@ Menu 7 and `--tfx` detect whether the driver exists. No prior SerialBattery inst
 | `/Dc/0/Power` | Voltage times smoothed current, rounded to 0.01 W. |
 | `/ConsumedAmphours` | Negative absolute difference between rated and remaining Ah, rounded to 0.001 Ah. |
 | `/Voltages/Diff` | Maximum minus minimum cell voltage reported by Daly 0x91, rounded to 0.001 V in the default format. |
-| `/Voltages/CellN`, `/Balances/CellN` | Cell voltage and balance flag in the default format. |
+| `/Voltages/CellN` | Individual voltage in the default format. This profile omits 0x97 and all balancer flags. The voltage difference alarm still comes from 0x98. |
 | `/System/MinCellVoltage`, `/System/MaxCellVoltage` and corresponding cell IDs | The reported Daly range and IDs, independent of the individual cell frame. |
 | `/Dc/0/Temperature` | Maximum temperature from Daly. Minimum and maximum values and sensor IDs are also available under `/System`. |
 | `/System/MOSTemperature` | Optional MOSFET temperature in °C from Daly 0x94 for the GUI v2 General page. See the firmware caveat below. |
@@ -67,7 +67,7 @@ The default of 280 Ah applies to each BMS independently. Confirm it matches the 
 
 ## Run the current installer
 
-**Download the current installer before running menu 7.** Use a matching installer so battery.py and the D-Bus adapter update together. Older installers may reject this package. Run a fresh download from outside the driver directory. Use a root shell with Bash, Python 3, dbus-python, svc, curl, tar and enough space for staging and a full backup on /data (allow 16 MiB plus the size of the installed driver for option 7).
+**Download the current installer before running menu 7.** Use a matching installer so battery.py and the D-Bus adapter update together. Older installers may reject this package. Run a fresh download from outside the driver directory. Use a root shell with Bash, Python 3, dbus-python, svc, svstat, curl, tar and enough space for staging and a full backup on /data (allow 16 MiB plus the size of the installed driver for option 7).
 
 ```bash
 installer=$(mktemp /tmp/install-tfx.XXXXXX) &&
@@ -99,13 +99,23 @@ TFX USB releases use the same installer via `--tfx-local` with `/tmp/venus-data.
 
 The installer downloads tfx-custom, creates a minimal config.ini for serial Daly and validates the driver. It requires the Venus OS serial-starter infrastructure and checks the upstream minimum version v2.90. This minimum alone does not establish compatibility with every firmware. If needed, the bundled overlay-fs helper is installed locally. Its startup configuration persists the service template overlay via /data/rcS.local. Existing boot and overlay settings are copied to the dated backup directory before setup. Shared overlay changes can remain if setup fails. Check the mount and saved settings before retrying.
 
-The installer registers the service template and the serial-starter discovery rule. It does not require connected batteries, restart the shared serial-starter or reboot the system. Review the communication settings and verify external charge control before connecting a battery. No private settings are copied from another system. Node-RED is left alone. If serial-starter has not loaded the rule, use the next planned restart. Confirm actual communication using the D-Bus readings and /Diagnostics/SuccessfulPolls. Successful registration alone cannot confirm communication.
+**First installation starts discovery immediately.** Check external control and the intended current direction before confirming. The default multiplier is +1. A separate /data/apps/config.ini is never imported automatically. Save personal settings outside the install directory before uninstalling. If necessary, keep the batteries disconnected until the active configuration is correct.
+
+Once registration succeeds the installer calls `restart.sh --discover`. This restarts the shared serial-starter once to load its rules. Serial discovery can pause briefly. Existing USB controllers, GUI, FlashMQ and Node-RED are left alone. A stopped serial-starter or a failed restart produces an error and leaves the installed files intact. The script checks the supervisor PID and monitors D-Bus for about two minutes. Compare the printed online ports and device instances with the expected hardware. An unattached battery may never produce a service. If none is confirmed, the installer warns and retains the registration for later attachment. The standalone discovery command returns 3 in that case.
+
+### Restart the driver after changing config.ini
+
+```bash
+bash /data/apps/dbus-serialbattery-tfx/restart.sh
+```
+
+This restarts identified serial Daly services one at a time using svc. It checks the launcher and D-Bus identity, then waits for a different owner, the same instance, valid voltage and state of charge, a clear cable alarm, three successful polls and no consecutive failures. If a restart fails, the remaining ports stay untouched. This command does not restart shared discovery. If no service exists, check the wiring, serial-starter logs and registered configuration first.
 
 ### GUI v2 pages on first installation
 
-A new config.ini sets `GUI_INSTALL_CUSTOMIZATIONS = True`. On Venus OS v3.80~21 and later the installer registers the packaged plugin at `/data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json`. Before registration it checks the Qt resource for each QML filename and requires exactly one matching page URL and title key per page for product ID 0xBA77. It compares the installed file with the bundled plugin before enabling serial discovery. A matching file is reused. A conflicting plugin or symbolic link stops setup without overwriting it. A failed serial registration removes only a newly published plugin. Older firmware gets serial support with a warning, without legacy GUI overlays.
+A new config.ini sets `GUI_INSTALL_CUSTOMIZATIONS = True`. On Venus OS v3.80~21 and later the installer registers the packaged plugin at `/data/apps/enabled/dbus_serialbattery/gui-v2/dbus_serialbattery.json`. Before registration it checks the Qt resource for each QML filename and requires exactly one matching page URL and title key per page for product ID 0xBA77. It compares the installed file with the bundled plugin before enabling serial discovery. A matching file is reused. A conflicting plugin or symbolic link stops setup without overwriting it. A failed serial registration removes only a newly published plugin. Older firmware gets serial support with a warning, without legacy GUI overlays.
 
-After connection, check General, Cell Voltages, Settings and Time to SoC on the battery page in the local GUI v2 and the web interface. The installer does not replace system QML or the web build, and does not restart the GUI. Registration and display are separate checks. Time to SoC is registered but the driver supplies no time estimates.
+The folder, filename, plugin name and Qt resource prefix all use dbus_serialbattery. An active legacy dbus-serialbattery.json must be removed by its original uninstaller before a fresh installation. Open the individual Daly entries with product ID 0xBA77 in the device list. After connection, check General, Cell Voltages, Settings and Time to SoC on the battery page in the local GUI v2 and the web interface. The installer does not replace system QML or the web build, and does not restart the GUI. Registration and display are separate checks. Time to SoC is registered but the driver supplies no time estimates.
 
 Existing legacy paths, stale registration files or incomplete installations require inspection. The installer will not treat them as a clean system.
 
@@ -115,7 +125,7 @@ Updates require the service template and USB launchers to reference the TFX dire
 
 The installer downloads the latest tfx-custom branch. It checks the staged driver with a private copy of config.ini, copies the existing contents directly into the dated backup directory and compares the backup before replacing files. Record the printed backup path. Retain enough space for each subsequent backup.
 
-The in-place update covers battery.py, bms/daly.py, config.default.ini, dbus-serialbattery.py, dbushelper.py, utils.py and install.sh. Local scripts stay in place. Previous backups are preserved. The update does not search for or delete obsolete files.
+The in-place update covers battery.py, bms/daly.py, config.default.ini, dbus-serialbattery.py, dbushelper.py, utils.py, restart.sh and install.sh. Other local scripts stay in place. Previous backups are preserved. The update does not search for or delete obsolete files.
 
 Updates never register, repair, replace or remove the plugin, even if it is absent or disabled. The live config.ini, QML, GUI plugins, Node-RED and detection cache are left in place. No enable.sh, overlay setup or GUI installation runs. Review the list before merging upstream dependencies outside this set.
 
