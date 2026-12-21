@@ -85,12 +85,14 @@ if plugin.get("name") != "dbus-serialbattery":
 resource = base64.b64decode(plugin["resource"], validate=True)
 if not resource.startswith(b"qres"):
     raise SystemExit("Invalid GUI v2 Qt resource")
-urls = {entry.get("url") for entry in plugin["integrations"]
-        if entry.get("type") == 2 and str(entry.get("productId")).lower() == "0xba77"}
-for suffix in ("", "CellVoltages", "Settings", "TimeToSoc"):
+pages = {"": "general", "CellVoltages": "cell_voltages", "Settings": "settings", "TimeToSoc": "time_to_soc"}
+entries = [entry for entry in plugin["integrations"]
+           if entry.get("type") == 2 and str(entry.get("productId")).lower() == "0xba77"]
+for suffix, title in pages.items():
     page = "PageBatteryDbusSerialbattery" + suffix + ".qml"
-    if "qrc:/dbus-serialbattery/" + page not in urls or page.encode("utf-16-be") not in resource:
-        raise SystemExit("Missing GUI v2 page: " + page)
+    titles = [entry.get("title") for entry in entries if entry.get("url") == "qrc:/dbus-serialbattery/" + page]
+    if titles != ["dbus_serialbattery_" + title + "_title"] or page.encode("utf-16-be") not in resource:
+        raise SystemExit("Missing or invalid GUI v2 page registration: " + page)
 staged.write_bytes(raw)
 staged.chmod(0o644)
 TFX_GUI

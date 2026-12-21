@@ -149,6 +149,24 @@ def test_first_install(tmp_path, install, version):
     assert "BATTERY_CAPACITY = 280" in config.splitlines()
 
 
+@pytest.mark.parametrize("fault", ["general", "cell_voltages", "settings", "time_to_soc", "wrong_title", "duplicate"])
+def test_reject_incomplete_gui(tmp_path, install, fault):
+    run, package, _ = install
+    data = json.loads((package / RESOURCE).read_text())
+    entries = data["integrations"]
+    if fault == "wrong_title":
+        entries[0]["title"] = entries[1]["title"]
+    elif fault == "duplicate":
+        entries.append(entries[0])
+    else:
+        entries.remove(next(entry for entry in entries if entry["title"] == f"dbus_serialbattery_{fault}_title"))
+    write(package / RESOURCE, json.dumps(data))
+    assert "Missing or invalid GUI v2 page registration" in run(fail=True).stderr
+    assert not (tmp_path / APP).exists()
+    assert not (tmp_path / PLUGIN).exists()
+    assert not (tmp_path / "opt/victronenergy/service-templates/dbus-serialbattery/run").exists()
+
+
 def test_older_firmware_reports_missing_api(tmp_path, install):
     run, _, _ = install
     assert "serial support only" in run("v3.80~20").stderr
@@ -326,6 +344,7 @@ def test_local_tfx_archive(tmp_path, install):
     shim("curl", "exit 1")
     write(tmp_path / "usb.ini", "[DEFAULT]\nBMS_TYPE = Daly\n")
     run(local="--tfx-local")
+    assert (tmp_path / PLUGIN).read_bytes() == (DRIVER / RESOURCE).read_bytes()
     active = tmp_path / APP / "config.ini"
     assert active.read_bytes() == (tmp_path / "usb.ini").read_bytes()
     add_service(tmp_path)

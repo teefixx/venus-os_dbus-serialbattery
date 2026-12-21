@@ -35,6 +35,7 @@ def test_registration():
     h._dbusname = h.bms_id = "mock"
     with patch.object(utils, "BATTERY_CELL_DATA_FORMAT", 1):
         assert h.setup_vedbus()
+    h._dbusservice.add_path.assert_any_call("/ProductId", 0xBA77)
     paths = {c.args[0]: c.kwargs for c in h._dbusservice.add_path.call_args_list}
     required = set(
         """/Capacity /ConsumedAmphours /CustomName /Dc/0/Current /Dc/0/Power /Dc/0/Temperature
