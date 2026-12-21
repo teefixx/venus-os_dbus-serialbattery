@@ -559,8 +559,11 @@ if any(t != "Daly" for t in m["BMS_TYPE"]) or not m["validate_config_values"]():
     chmod 700 "$backup"
     diff -qr "$app" "$backup"
     echo "Verified backup: $backup"
+    # Use the staged supervisor checks even on the first update from older TFX.
+    bash "$source/restart.sh" --prepare
     python3 -B - "$app" "$source" "$backup" <<'TFX_UPDATE'
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -573,6 +576,14 @@ app, source, backup = map(Path, sys.argv[1:])
 lock = os.open(app, os.O_RDONLY)
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 files = "battery.py bms/daly.py config.default.ini dbus-serialbattery.py dbushelper.py install.sh restart.sh utils.py".split()
+disable = app / "disable.sh"
+if (not disable.is_symlink() and disable.is_file()
+        and hashlib.sha256(disable.read_bytes()).hexdigest() == "bd8e4e987dfe217dc23a2e5d448fc2b3d2a76e0e11a4383a3880642003a3621c"):
+    files.append("disable.sh")
+uninstaller = app / "uninstall.sh"
+if (not uninstaller.is_symlink() and uninstaller.is_file()
+        and hashlib.sha256(uninstaller.read_bytes()).hexdigest() == "7ee012edacf98517cb5282e529b58023c1714e584cc8a815fdbaf8c14bb54ef7"):
+    files.append("uninstall.sh")
 
 for root in (app, source, backup):
     if (root / "bms").is_symlink():
@@ -624,7 +635,17 @@ def restart(service, diagnostics):
     except dbus.DBusException:
         old = None
     print("Restarting", service.name, flush=True)
-    subprocess.run(["svc", "-t", str(service)], check=True, timeout=10)
+    subprocess.run(["svc", "-d", str(service)], check=True, timeout=5)
+    try:
+        for _ in range(15):
+            line = subprocess.check_output(["svstat", str(service)], timeout=4, text=True)
+            if line.split(": ", 1)[-1].startswith("down "):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("Service did not stop: " + service.name)
+    finally:
+        subprocess.run(["svc", "-u", str(service)], check=True, timeout=5)
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         time.sleep(2)

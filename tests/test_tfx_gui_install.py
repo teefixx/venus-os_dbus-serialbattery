@@ -25,6 +25,16 @@ def write(path, content):
 def add_service(root, port="ttyUSB0"):
     template = root / "opt/victronenergy/service-templates/dbus-serialbattery/run"
     write(root / "service" / f"dbus-serialbattery.{port}/run", template.read_text())
+    write(root / "service" / f"dbus-serialbattery.{port}/log/run", (DRIVER / "service/log/run").read_text())
+
+
+def mock_log(root, name, pid):
+    current = root / "var/log" / name / "current"
+    write(current, "logging")
+    fd = root / "proc" / pid / "fd" / name
+    fd.parent.mkdir(parents=True, exist_ok=True)
+    if not fd.is_symlink():
+        fd.symlink_to(current)
 
 
 @pytest.fixture
@@ -64,6 +74,10 @@ def install(tmp_path):
             .replace("/opt/victronenergy", str(opt))
             .replace("/tmp/venus-data.tar.gz", str(root / "archive.tgz"))
             .replace("/var/volatile/services", str(root / "var/volatile/services"))
+            .replace('Path("/proc")', f'Path("{root}/proc")')
+            .replace('Path("/dev")', f'Path("{root}/dev")')
+            .replace('Path("/var/log")', f'Path("{root}/var/log")')
+            .replace("dev.is_char_device()", "dev.is_file()")
             .replace("/proc/mounts", str(root / "mounts"))
             .replace(" /service/", " " + str(root / "service") + "/")
             .replace('Path("/service")', f'Path("{root}/service")')
@@ -84,7 +98,10 @@ def install(tmp_path):
         write(path, "#!/bin/bash\n" + body + "\n")
         path.chmod(0o755)
 
-    shim("svstat", 'if [[ -e "$ROOT/discovered" ]]; then echo "up (pid 2)"; else echo "up (pid 1)"; fi')
+    shim(
+        "svstat",
+        'if [[ -e "$1/stopped" ]]; then echo "$1: down 1 seconds"; elif [[ -e "$ROOT/discovered" ]]; then echo "up (pid 2)"; else echo "up (pid 1)"; fi',
+    )
     shim("df", 'echo header; echo "disk 999 1 998"')
     shim("curl", 'if [[ "$1" == -s ]]; then echo dummy; else cp "$ROOT/archive.tgz" "${!#}"; fi')
     shim(
@@ -96,13 +113,19 @@ if [[ "$1" == -t && "$2" == "$ROOT/service/serial-starter" ]]; then
     if [[ -f "$ROOT/connected" ]]; then
         for n in 0 1; do
             dir="$ROOT/service/dbus-serialbattery.ttyUSB$n"
-            mkdir -p "$dir"
+            mkdir -p "$dir/log" "$ROOT/proc/2/fd" "$ROOT/var/log/${dir##*/}"
+            cp "$ROOT/opt/victronenergy/service-templates/dbus-serialbattery/log/run" "$dir/log/run"
+            touch "$ROOT/var/log/${dir##*/}/current"
+            ln -s "$ROOT/var/log/${dir##*/}/current" "$ROOT/proc/2/fd/${dir##*/}"
             cp "$ROOT/opt/victronenergy/service-templates/dbus-serialbattery/run" "$dir/run"
         done
     fi
     exit 0
 fi
-[[ "$1" == -t && "$2" == "$ROOT/service/dbus-serialbattery.ttyUSB"[01] ]] || exit 1
+[[ "$2" == "$ROOT/service/dbus-serialbattery.ttyUSB"[01] ]] || exit 1
+if [[ "$1" == -d ]]; then touch "$2/stopped"; exit 0; fi
+[[ "$1" == -u && -e "$2/stopped" ]] || exit 1
+unlink "$2/stopped"
 echo "${2##*.}" >> "$ROOT/restarted"
 if [[ "$2" == *.ttyUSB1 && -f "$ROOT/fail-once" ]]; then
     mv "$ROOT/fail-once" "$ROOT/failed"
@@ -137,6 +160,9 @@ class Interface:
 
     def run(version="v3.90~19", fail=False, cli=False, local=None):
         write(opt / "version", version + "\n")
+        for service in (root / "service").glob("dbus-serialbattery.*"):
+            if not (root / "mock-logs").exists():
+                mock_log(root, service.name, "2")
         with tarfile.open(root / "archive.tgz", "w:gz") as archive:
             archive.add(package, arcname=package.name if local else package.parent.name + "/" + package.name)
         env = dict(os.environ, ROOT=str(root), PATH=str(root / "bin") + os.pathsep + os.environ["PATH"], PYTHONPATH=str(root / "bin"))
@@ -678,3 +704,99 @@ else echo "up (pid 1)"; fi
         assert not (tmp_path / "discovered").exists()
     assert old.exists() == (case == "live")
     assert not other.exists()
+
+
+@pytest.mark.parametrize("case", ["stopped", "busy", "excluded", "other", "broken", "foreign", "no_reply", "update"])
+def test_supervised_start_and_logging(tmp_path, install, case):
+    run, package, shim = install
+    port = "ttyUSB0"
+    name = "dbus-serialbattery." + port
+    service = tmp_path / "service" / name
+    if case == "update":
+        run()
+        add_service(tmp_path)
+    else:
+        old_template(service, package)
+    write(tmp_path / "mock-logs", "")
+    write(tmp_path / "dev" / port, "")
+    if case == "busy":
+        fd = tmp_path / "proc/90/fd/4"
+        fd.parent.mkdir(parents=True)
+        fd.symlink_to(tmp_path / "dev" / port)
+    if case == "other":
+        (tmp_path / "service/gps.ttyUSB0").mkdir()
+    if case == "foreign":
+        write(service / "log/run", "other")
+    if case == "no_reply":
+        mock = tmp_path / "bin/dbus.py"
+        write(mock, mock.read_text().replace("port = name.split", "raise DBusException()\n        port = name.split"))
+    shim(
+        "svstat",
+        """
+case "$1" in
+    */log) if [[ -e "$ROOT/reopened" ]]; then echo "up (pid 99)"; else echo "up (pid 98)"; fi ;;
+    */serial-starter) if [[ -e "$ROOT/discovered" ]]; then echo "up (pid 2)"; else echo "up (pid 1)"; fi ;;
+    */gps.*) echo "up (pid 30)" ;;
+    *) if [[ -e "$ROOT/started" ]]; then echo "up (pid 7)"; else echo "down 100 seconds, normally up"; fi ;;
+esac
+""",
+    )
+    shim(
+        "svc",
+        """
+case "$1:$2" in
+    -t:*/serial-starter) touch "$ROOT/discovered" ;;
+    -t:*/log)
+        touch "$ROOT/reopened"
+        if [[ ! -e "$ROOT/broken" ]]; then
+            file="$ROOT/var/log/dbus-serialbattery.ttyUSB0/current"
+            mkdir -p "$ROOT/proc/99/fd" "$(dirname "$file")"
+            touch "$file"
+            ln -s "$file" "$ROOT/proc/99/fd/6"
+        fi ;;
+    -d:*/dbus-serialbattery.ttyUSB0) unlink "$ROOT/started"; echo ttyUSB0 >> "$ROOT/restarted" ;;
+    -u:*/dbus-serialbattery.ttyUSB0) test -f "$ROOT/reopened" || exit 1; touch "$ROOT/started" ;;
+    *) touch "$ROOT/unexpected"; exit 1 ;;
+esac
+""",
+    )
+    if case == "broken":
+        write(tmp_path / "broken", "")
+    if case == "excluded":
+        write(tmp_path / "usb.ini", "[DEFAULT]\nEXCLUDED_DEVICES = ttyUSB0\n")
+    if case == "update":
+        write(tmp_path / "started", "")
+    result = run(local="--tfx-local" if case == "excluded" else None, fail=case in ("broken", "foreign", "no_reply"))
+    assert (tmp_path / "reopened").exists() == (case != "foreign")
+    assert (tmp_path / "started").exists() == (case in ("stopped", "no_reply", "update"))
+    if case == "no_reply":
+        assert "No live Daly after start" in result.stderr
+    if case == "update":
+        assert (tmp_path / "restarted").read_text().splitlines() == [port]
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_uninstall_waits_for_logger(tmp_path, install, stuck):
+    _, package, shim = install
+    app = tmp_path / APP
+    shutil.copytree(package, app)
+    write(app / "functions.sh", "removeOverlay() { :; }")
+    write(app / "custom-gui-uninstall.sh", "exit 0")
+    for name in ("disable.sh", "uninstall.sh"):
+        script = app / name
+        code = script.read_text().replace("/data/", str(tmp_path / "data") + "/").replace(" /service/", " " + str(tmp_path / "service") + "/")
+        write(script, code.replace("/var/log/", str(tmp_path / "var/log") + "/"))
+    service = tmp_path / "service/dbus-serialbattery.ttyUSB0"
+    shutil.copytree(app / "service", service)
+    log = tmp_path / "var/log" / service.name / "current"
+    write(log, "log")
+    shim("sleep", "exit 0")
+    shim("svc", 'test "$1" = -d || exit 1; echo "$2" >> "$ROOT/stops"; touch "$2/stopped"')
+    shim("svstat", 'if [[ -f "$1/stopped" && ! -f "$1/stuck" ]]; then echo "$1: down 1 seconds"; else echo "$1: up (pid 2)"; fi')
+    if stuck:
+        write(service / "log/stuck", "")
+    env = dict(os.environ, ROOT=str(tmp_path), PATH=str(tmp_path / "bin") + os.pathsep + os.environ["PATH"])
+    result = subprocess.run(["bash", str(app / "uninstall.sh")], cwd=tmp_path, env=env, input="y\nn\n", text=True, capture_output=True, timeout=10)
+    assert (result.returncode != 0) == stuck, result.stderr
+    assert (tmp_path / "stops").read_text().splitlines() == [str(service), str(service / "log")]
+    assert log.exists() == app.exists() == stuck

@@ -20,7 +20,8 @@ starter = services / "serial-starter"
 template = Path("/opt/victronenergy/service-templates/dbus-serialbattery/run")
 rule = Path("/data/conf/serial-starter.d/dbus-serialbattery.conf")
 discover = sys.argv[1:] == ["--discover"]
-if sys.argv[1:] and not discover:
+prepare = sys.argv[1:] == ["--prepare"]
+if sys.argv[1:] and not (discover or prepare):
     raise SystemExit("Usage: restart.sh [--discover]")
 lock = os.open(app, os.O_RDONLY)
 try:
@@ -85,7 +86,101 @@ def starter_pid():
     return match.group(1) if match and "want down" not in status else None
 
 
+devices = Path("/dev")
+proc = Path("/proc")
+logs = Path("/var/log")
+excluded = {p.strip() for p in settings.get("EXCLUDED_DEVICES", "").split(",")}
+
+
+def status(service):
+    line = subprocess.check_output(["svstat", str(service)], timeout=4, text=True).strip()
+    state = line.split(": ", 1)[-1]
+    match = re.match(r"up [(]pid ([0-9]+)[)]", state)
+    if match and "want down" not in state:
+        return match.group(1)
+    if state.startswith("down ") and "want up" not in state:
+        return None
+    raise SystemExit("Ambiguous supervisor state: " + line)
+
+
+def attached(pid, current):
+    if not pid or not current.is_file():
+        return False
+    for fd in (proc / pid / "fd").glob("*"):
+        try:
+            if fd.samefile(current):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def ensure_logger(service):
+    log = service / "log"
+    script = log / "run"
+    current = logs / service.name / "current"
+    if (log.is_symlink() or script.is_symlink() or not script.is_file()
+            or script.read_bytes() != (app / "service/log/run").read_bytes()
+            or current.parent.is_symlink() or current.is_symlink()):
+        raise SystemExit("Unsafe TFX logger: " + str(log))
+    pid = status(log)
+    if attached(pid, current):
+        return
+    print("Reopening log for", service.name, flush=True)
+    subprocess.run(["svc", "-t" if pid else "-u", str(log)], check=True, timeout=5)
+    for _ in range(15):
+        time.sleep(1)
+        if attached(status(log), current):
+            return
+    raise SystemExit("Logger has no open current file: " + str(current))
+
+
+def idle(port, service):
+    dev = devices / port
+    if not dev.is_char_device() or dev.is_symlink() or port in excluded or str(dev) in excluded:
+        return False
+    for other in services.glob("*." + port):
+        if other != service and status(other):
+            return False
+    for fd in proc.glob("[0-9]*/fd/*"):
+        try:
+            if os.readlink(fd) == str(dev):
+                return False
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return not status(service)
+
+
+def prepare_services(targets):
+    for service in targets.values():
+        check_launcher(service)
+        if service.is_symlink() and service.resolve() != Path("/var/volatile/services").resolve() / service.name:
+            raise SystemExit("Unexpected service link: " + str(service))
+    started = set()
+    for port, service in targets.items():
+        check_launcher(service)
+        ensure_logger(service)
+        if status(service) or not idle(port, service):
+            continue
+        check_launcher(service)
+        print("Starting stopped TFX service", port, flush=True)
+        subprocess.run(["svc", "-u", str(service)], check=True, timeout=5)
+        started.add(port)
+    return started
+
+
+def wait_started(started):
+    for _ in range(60):
+        if not started:
+            return
+        time.sleep(2)
+        started = {port for port in started if not sample(port)[2]}
+    if started:
+        raise SystemExit("No live Daly after start: " + ", ".join(sorted(started)))
+
+
 def start_discovery():
+    existing = ports()
     if not rule.is_file() or "dbus-serialbattery" not in rule.read_text():
         raise SystemExit("TFX discovery rule missing.")
     old = starter_pid()
@@ -101,6 +196,8 @@ def start_discovery():
     else:
         raise SystemExit("serial-starter did not restart. Check /var/log/serial-starter/current.")
     print("Serial discovery running. Checking Daly readings for up to 120 seconds...", flush=True)
+    # Only recover known service entries, never take over a new serial probe.
+    started = prepare_services(existing)
     online = {}
     stable = 0
     for _ in range(60):
@@ -120,6 +217,8 @@ def start_discovery():
             break
     for port, (_, instance) in online.items():
         print("Online:", port, "instance", instance)
+    if started - set(online):
+        raise SystemExit("No live Daly after start: " + ", ".join(sorted(started - set(online))))
     if not online:
         print("WARNING: No live Daly confirmed. Discovery remains enabled. Check wiring and service logs.", file=sys.stderr)
         sys.exit(3)
@@ -131,6 +230,8 @@ def restart():
     targets = ports()
     if not targets:
         raise SystemExit("No TFX service. Use restart.sh --discover to reload shared serial discovery.")
+    started = prepare_services(targets)
+    wait_started(started)
     before = {}
     for port, service in targets.items():
         check_launcher(service)
@@ -139,6 +240,9 @@ def restart():
             raise SystemExit("Cannot identify Daly on " + port + ". Check serial discovery and service logs.")
         before[port] = (owner, instance)
     for port, service in targets.items():
+        if port in started:
+            print("Online:", port, "instance", before[port][1], flush=True)
+            continue
         for other, (_, expected) in before.items():
             if other != port and sample(other)[1:] != (expected, True):
                 raise SystemExit("Other Daly unavailable: " + other)
@@ -146,7 +250,17 @@ def restart():
         if sample(port)[:2] != before[port]:
             raise SystemExit("Daly identity changed: " + port)
         print("Restarting", port, flush=True)
-        terminate(service)
+        subprocess.run(["svc", "-d", str(service)], check=True, timeout=5)
+        try:
+            for _ in range(15):
+                time.sleep(1)
+                line = subprocess.check_output(["svstat", str(service)], timeout=4, text=True)
+                if line.split(": ", 1)[-1].startswith("down "):
+                    break
+            else:
+                raise SystemExit("Service did not stop: " + port)
+        finally:
+            subprocess.run(["svc", "-u", str(service)], check=True, timeout=5)
         for _ in range(60):
             time.sleep(2)
             owner, instance, ok = sample(port)
@@ -161,7 +275,9 @@ def restart():
 
 
 try:
-    if discover:
+    if prepare:
+        wait_started(prepare_services(ports()))
+    elif discover:
         start_discovery()
     else:
         restart()
