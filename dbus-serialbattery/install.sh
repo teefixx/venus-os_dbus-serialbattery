@@ -116,6 +116,46 @@ tfx_backup_dir() {
     echo "$path"
 }
 
+# A deinstallation can leave the old launcher in the persistent overlay.
+# Accept only the packaged pair with exactly the old application path.
+tfx_check_orphan_template() {
+    python3 -B - "$1" "$2" "$TFX_APP" <<'TFX_TEMPLATE'
+import os
+from pathlib import Path
+import sys
+
+template, service, app = map(Path, sys.argv[1:])
+old = Path("/data/apps/dbus-serialbattery")
+launcher = (service / "run").read_bytes()
+target = bytes(app / "start-serialbattery.sh")
+expected = launcher.replace(target, bytes(old / "start-serialbattery.sh"))
+
+
+def matches(directory, names):
+    return not directory.is_symlink() and directory.is_dir() and {p.name for p in directory.iterdir()} == names
+
+
+def script(path, content):
+    return not path.is_symlink() and path.is_file() and os.access(path, os.X_OK) and path.read_bytes() == content
+
+
+if (old.exists() or old.is_symlink() or launcher.count(target) != 1
+        or not matches(template, {"run", "log"}) or not matches(template / "log", {"run"})
+        or not script(template / "run", expected)
+        or not script(template / "log/run", (service / "log/run").read_bytes())):
+    raise SystemExit(f"Conflicting SerialBattery service template at {template}. Preserving existing files.")
+TFX_TEMPLATE
+}
+
+# Stage on the target filesystem so replacement and rollback are atomic.
+tfx_replace_launcher() (
+    set -e
+    local tmp
+    tmp=$(mktemp "$1/.tfx-run.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    cp -p "$2" "$tmp" && cmp "$2" "$tmp" && mv -f "$tmp" "$1/run"
+)
+
 # The bundled overlay helper handles the serial template at early boot.
 
 tfx_first_install() (
@@ -126,7 +166,7 @@ tfx_first_install() (
     local conf=/data/conf/serial-starter.d/dbus-serialbattery.conf
     local overlay=/data/apps/overlay-fs
     local item
-    for item in "$app" "$template" "$conf" /service/dbus-serialbattery.*; do
+    for item in "$app" "$conf" /service/dbus-serialbattery.*; do
         if [[ -e "$item" || -L "$item" ]]; then
             echo "Existing SerialBattery files or services found: $item. Check before installing." >&2
             exit 1
@@ -169,6 +209,9 @@ tfx_first_install() (
     else
         echo "GUI v2 plugin requires Venus OS v3.80~21 or later. Installing serial support only." >&2
     fi
+    if [[ -e "$template" || -L "$template" ]]; then
+        tfx_check_orphan_template "$template" "$source/service"
+    fi
     # Save pre-existing boot/overlay settings before invoking the shared helper.
     local saved
     saved=$(tfx_backup_dir)
@@ -192,8 +235,21 @@ tfx_first_install() (
         echo "Service template overlay unavailable. Check $overlay and $saved before retrying." >&2
         exit 1
     fi
-    # An existing overlay can reveal a previous installation.
-    [[ ! -e "$template" && ! -L "$template" ]] || exit 1
+    # Mounting the overlay can reveal a launcher invisible during preflight.
+    local orphan=0 replaced=0
+    if [[ -e "$template" || -L "$template" ]]; then
+        tfx_check_orphan_template "$template" "$source/service"
+        cp -a "$template" "$saved/service-template"
+        tfx_check_orphan_template "$saved/service-template" "$source/service"
+        echo "Verified and backed up orphaned SerialBattery template in $saved/service-template"
+        orphan=1
+    fi
+    for item in "$app" "$conf" /service/dbus-serialbattery.*; do
+        if [[ -e "$item" || -L "$item" ]]; then
+            echo "SerialBattery registration appeared during setup: $item. Stopping." >&2
+            exit 1
+        fi
+    done
     mkdir -p "$(dirname "$conf")"
     chmod 755 "$source" "$source"/*.sh "$source"/*.py "$source/service" "$source/service/log" "$source/service/run" "$source/service/log/run"
     printf '%s\n' 'service   sbattery    dbus-serialbattery' \
@@ -208,17 +264,28 @@ tfx_first_install() (
             rm -f "$plugin"
         fi
         for dir in "${made_dirs[@]}"; do rmdir "$dir" 2>/dev/null || true; done
+        if (( replaced )); then
+            if ! cmp -s "$app/service/run" "$template/run" || ! tfx_replace_launcher "$template" "$saved/service-template/run"; then
+                echo "Check $template/run manually. Original saved in $saved/service-template." >&2
+            fi
+        fi
         if [[ $created == 1 ]]; then rm -f "$template/run" "$template/log/run"; rmdir "$template/log" "$template" 2>/dev/null || true; fi
         if [[ $placed == 1 ]]; then mv "$app" "$source"; fi
     }
     trap cleanup_first EXIT
     mv "$source" "$app"
     placed=1
-    mkdir "$template"
-    created=1
-    mkdir "$template/log"
-    cp -p "$app/service/run" "$template/run"
-    cp -p "$app/service/log/run" "$template/log/run"
+    if (( orphan )); then
+        tfx_check_orphan_template "$template" "$app/service"
+        tfx_replace_launcher "$template" "$app/service/run"
+        replaced=1
+    else
+        mkdir "$template"
+        created=1
+        mkdir "$template/log"
+        cp -p "$app/service/run" "$template/run"
+        cp -p "$app/service/log/run" "$template/log/run"
+    fi
     test -x "$template/run" && test -x "$template/log/run" || exit 1
     if [[ "$gui_mode" == install ]]; then
         for item in "$enabled" "$enabled/dbus-serialbattery" "$gui_dir"; do

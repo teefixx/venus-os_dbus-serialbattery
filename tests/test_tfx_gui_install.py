@@ -354,3 +354,71 @@ def test_local_tfx_archive(tmp_path, install):
     (backup,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.*/config.ini")
     assert backup.read_bytes() == active.read_bytes()
     assert not (tmp_path / PREVIOUS).exists()
+
+
+def old_template(path, package):
+    launcher = (package / "service/run").read_text().replace(APP + "/", PREVIOUS + "/")
+    write(path / "run", launcher)
+    write(path / "log/run", (package / "service/log/run").read_text())
+    for script in ("run", "log/run"):
+        (path / script).chmod(0o755)
+    return launcher
+
+
+@pytest.mark.parametrize("visible", [True, False])
+@pytest.mark.parametrize("late_failure", [True, False])
+def test_orphan_template_after_uninstall(tmp_path, install, visible, late_failure):
+    run, package, shim = install
+    template = tmp_path / "opt/victronenergy/service-templates/dbus-serialbattery"
+    original = old_template(template if visible else tmp_path / "hidden", package)
+    if not visible:
+        write(tmp_path / "data/apps/overlay-fs/add-app-and-directory.sh", 'mv "$ROOT/hidden" "$2/dbus-serialbattery"\n')
+    if late_failure:
+        shim("ln", "exit 1")
+    user_config = tmp_path / "data/apps/config.ini"
+    write(user_config, "private copy")
+    result = run(fail=late_failure)
+    assert user_config.read_text() == "private copy"
+    assert not (tmp_path / "restarted").exists()
+    (saved,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.????-??-??")
+    assert (saved / "service-template/run").read_text() == original
+    assert (saved / "service-template/log/run").read_bytes() == (template / "log/run").read_bytes()
+    assert (template / "run").read_text() == (original if late_failure else (package / "service/run").read_text())
+    assert os.access(template / "run", os.X_OK)
+    for item in (APP, PLUGIN, "data/conf/serial-starter.d/dbus-serialbattery.conf"):
+        assert (tmp_path / item).exists() != late_failure
+    if not late_failure:
+        assert "TFX installed for serial discovery" in result.stdout
+
+
+@pytest.mark.parametrize("conflict", ["old_app", "script", "log", "extra", "link", "active", "registration", "late_service"])
+def test_preserve_unowned_template(tmp_path, install, conflict):
+    run, package, _ = install
+    template = tmp_path / "opt/victronenergy/service-templates/dbus-serialbattery"
+    old_template(template, package)
+    if conflict == "old_app":
+        write(tmp_path / PREVIOUS / "config.ini", "previous")
+    elif conflict == "script":
+        write(template / "run", "# different")
+    elif conflict == "log":
+        write(template / "log/run", "# different")
+    elif conflict == "extra":
+        write(template / ".private", "extra")
+    elif conflict == "link":
+        (template / "run").rename(tmp_path / "real-run")
+        (template / "run").symlink_to(tmp_path / "real-run")
+    elif conflict == "active":
+        add_service(tmp_path)
+    elif conflict == "registration":
+        write(tmp_path / "data/conf/serial-starter.d/dbus-serialbattery.conf", "registered")
+    else:
+        write(tmp_path / "data/apps/overlay-fs/add-app-and-directory.sh", 'mkdir -p "$ROOT/service/dbus-serialbattery.ttyUSB1"\n')
+
+    def snapshot():
+        return {p: (p.lstat().st_ino, p.read_bytes()) for p in template.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    result = run(fail=True)
+    assert "SerialBattery" in result.stderr
+    assert snapshot() == before
+    assert not any((tmp_path / name).exists() for name in (APP, PLUGIN, "restarted"))
