@@ -633,3 +633,48 @@ def test_failed_config_import_never_uses_defaults(tmp_path, install, bad):
     assert saved.exists()
     assert loose.read_text() == "ignored"
     assert not any((tmp_path / name).exists() for name in (APP, PLUGIN, "discovered"))
+
+
+@pytest.mark.parametrize("case", ["stale", "rollback", "foreign", "live", "changed"])
+def test_gui_legacy_link(tmp_path, install, case):
+    run, package, shim = install
+    entry = tmp_path / "data/apps/enabled/dbus_serialbattery"
+    old = tmp_path / PREVIOUS
+    other = tmp_path / "foreign"
+    target = other if case == "foreign" else old
+    entry.symlink_to(target)
+    if case == "live":
+        old.mkdir()
+    elif case == "rollback":
+        shim("ln", "exit 1")
+    elif case == "changed":
+        write(tmp_path / "data/apps/overlay-fs/add-app-and-directory.sh", f'unlink "{entry}" && ln -s "{other}" "{entry}"\n')
+    elif case == "stale":
+        for port in ("ttyUSB7", "ttyUSB8"):
+            folder = tmp_path / "var/volatile/services" / f"dbus-serialbattery.{port}"
+            old_template(folder, package)
+            write(folder / "run", (package / "service/run").read_text())
+            (tmp_path / "service").mkdir(exist_ok=True)
+            (tmp_path / "service" / folder.name).symlink_to(folder)
+        shim(
+            "svstat",
+            """
+if [[ "$1" == *ttyUSB* ]]; then echo "$1: down 100 seconds, normally up"
+elif [[ -e "$ROOT/discovered" ]]; then echo "up (pid 2)"
+else echo "up (pid 1)"; fi
+""",
+        )
+    run(fail=case != "stale")
+    if case in ("stale", "rollback"):
+        (record,) = (tmp_path / "data/apps").glob("dbus-serialbattery-tfx.*/gui-link-target")
+        assert record.read_text().strip() == str(old)
+    if case == "stale":
+        assert not entry.is_symlink()
+        assert (tmp_path / PLUGIN).read_bytes() == (package / RESOURCE).read_bytes()
+        assert (tmp_path / "discovered").exists()
+    else:
+        assert os.readlink(entry) == str(other if case == "changed" else target)
+        assert not (tmp_path / APP).exists()
+        assert not (tmp_path / "discovered").exists()
+    assert old.exists() == (case == "live")
+    assert not other.exists()

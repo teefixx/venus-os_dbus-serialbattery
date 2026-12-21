@@ -243,6 +243,8 @@ tfx_first_install() (
     local gui_dir="$enabled/dbus_serialbattery/gui-v2"
     local plugin="$gui_dir/dbus_serialbattery.json"
     local gui_mode=unsupported
+    local gui_entry="$enabled/dbus_serialbattery" old_gui=/data/apps/dbus-serialbattery
+    local stale_gui=0 detached_gui=0
     if (( venus_version >= $(versionStringToNumber "v3.80~21") )); then
         if [[ -e "$enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json" ]]; then
             echo "Previous GUI plugin is still enabled. Remove it with its own uninstaller first." >&2
@@ -250,6 +252,11 @@ tfx_first_install() (
         fi
         tfx_stage_gui_v2 "$source/qml/plugin/v3.80_21.json" "$work/plugin.json"
         for item in "$enabled" "$enabled/dbus_serialbattery" "$gui_dir" "$plugin"; do
+            if [[ "$item" == "$gui_entry" && -L "$item" && ! -e "$old_gui" && ! -L "$old_gui" ]] &&
+                [[ "$(readlink "$item")" == "$old_gui" ]]; then
+                stale_gui=1
+                continue
+            fi
             if [[ -L "$item" ]]; then
                 echo "Check existing GUI v2 symbolic link: $item" >&2
                 exit 1
@@ -351,6 +358,10 @@ tfx_first_install() (
             rm -f "$plugin"
         fi
         for dir in "${made_dirs[@]}"; do rmdir "$dir" 2>/dev/null || true; done
+        if (( detached_gui )); then
+            python3 -B -c 'import os, sys; os.symlink(sys.argv[1], sys.argv[2])' "$old_gui" "$gui_entry" ||
+                echo "Check $gui_entry manually. Original target saved in $saved/gui-link-target." >&2
+        fi
         if (( replaced )); then
             if ! cmp -s "$app/service/run" "$template/run" || ! tfx_replace_launcher "$template" "$saved/service-template/run"; then
                 echo "Check $template/run manually. Original saved in $saved/service-template." >&2
@@ -379,7 +390,25 @@ tfx_first_install() (
     fi
     test -x "$template/run" && test -x "$template/log/run" || exit 1
     if [[ "$gui_mode" == install ]]; then
+        if (( stale_gui )); then
+            # Only detach the exact dangling legacy link. Never follow it.
+            python3 -B - "$gui_entry" "$old_gui" "$saved/gui-link-target" <<'TFX_LINK'
+import os
+from pathlib import Path
+import sys
+
+entry, old, record = map(Path, sys.argv[1:])
+if entry.parent.is_symlink() or os.path.lexists(old) or os.readlink(entry) != str(old):
+    raise SystemExit("GUI v2 link changed during setup. Preserving it.")
+with record.open("x") as stream:
+    stream.write(str(old) + "\n")
+entry.unlink()
+TFX_LINK
+            detached_gui=1
+            echo "Saved obsolete GUI v2 link target in $saved/gui-link-target"
+        fi
         for item in "$enabled" "$enabled/dbus_serialbattery" "$gui_dir"; do
+            [[ ! -L "$item" ]] || exit 1
             if [[ ! -d "$item" ]]; then
                 mkdir -m 755 "$item"
                 made_dirs=("$item" "${made_dirs[@]}")
