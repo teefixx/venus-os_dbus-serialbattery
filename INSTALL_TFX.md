@@ -2,9 +2,28 @@
 
 Menu 7 and `--tfx` detect whether the driver exists. No prior SerialBattery installation is needed. Use a maintenance window.
 
+## Direct Daly data
+
+**Check dependent flows and external charge control before deploying this revision.** It provides no calculated charge voltage or current limits. A successful communication test does not validate external control. Do not interpret unavailable values as permission to charge or discharge.
+
+| D-Bus paths | Meaning |
+| --- | --- |
+| `/Soc`, `/Dc/0/Voltage`, `/Dc/0/Current` | Daly readings in percent, V and A. No smoothing, calibration curve, integration or external sensor. |
+| `/Capacity`, `/InstalledCapacity`, `/History/ChargeCycles` | Remaining Ah, rated Ah and cycle count from the BMS. No fallback capacity. |
+| `/Voltages/CellN`, `/Balances/CellN` | Cell voltage and balance flag in the default format. |
+| `/System/MinCellVoltage`, `/System/MaxCellVoltage` and corresponding cell IDs | The reported Daly range and IDs, independent of the individual cell frame. |
+| `/Dc/0/Temperature` | Maximum temperature from Daly. Minimum and maximum values and sensor IDs are also available under `/System`. |
+| `/Io/AllowToCharge`, `/Io/AllowToDischarge` | Reported FET flags, blocked if offline or in configuration error. These are not current limits. |
+| `/Info/MaxChargeVoltage`, `/Info/MaxChargeCellVoltage`, `/Info/BatteryLowVoltage`, `/Info/MaxChargeCurrent`, `/Info/MaxDischargeCurrent` | Unavailable. No driver-generated DVCC setpoints. |
+| `/Dc/0/Power`, `/ConsumedAmphours`, `/Voltages/Diff`, `/Voltages/Sum`, `/CurrentAvg`, `/TimeToGo` and midpoint values | Unavailable. Treat invalid D-Bus values as missing. |
+
+The driver no longer produces history estimates, time-to-SoC values or average poll duration. The GUI plugin is unchanged. Pages that depend on computed values may be empty. Identity, device names, the default one-second poll, serial diagnostics, alarm decoding and reconnection checks remain. The driver sends no telemetry uploads.
+
+The explicit write interface retains `/Settings/ForceChargingOff`, `/Settings/ForceDischargingOff`, `/Settings/ResetSocTo` and `/Settings/ResetSocToApply`. Apply queues a hardware write. A legacy `SOC_CALCULATION = True` setting blocks Apply so a previously local operation cannot write to the BMS. Other retired calculation settings are ignored. No automatic reset occurs.
+
 ## Run the current installer
 
-**Download the current installer before running menu 7.** Older local copies may try to move an existing installation. Run a fresh download from outside the driver directory. Use a root shell with Bash, Python 3, dbus-python, svc, curl, tar and enough space for staging and a full backup on /data (allow 16 MiB plus the size of the installed driver for option 7).
+**Download the current installer before running menu 7.** Use a matching installer so battery.py and the D-Bus adapter update together. Older installers may reject this package. Run a fresh download from outside the driver directory. Use a root shell with Bash, Python 3, dbus-python, svc, curl, tar and enough space for staging and a full backup on /data (allow 16 MiB plus the size of the installed driver for option 7).
 
 ```bash
 installer=$(mktemp /tmp/install-tfx.XXXXXX) &&
@@ -28,7 +47,7 @@ TFX USB releases use the same installer via `--tfx-local` with `/tmp/venus-data.
 
 The installer downloads tfx-custom, creates a minimal config.ini for serial Daly and validates the driver. It requires the Venus OS serial-starter infrastructure and checks the upstream minimum version v2.90. This minimum alone does not establish compatibility with every firmware. If needed, the bundled overlay-fs helper is installed locally. Its startup configuration persists the service template overlay via /data/rcS.local. Existing boot and overlay settings are copied to the dated backup directory before setup. Shared overlay changes can remain if setup fails. Check the mount and saved settings before retrying.
 
-The installer registers the service template and the serial-starter discovery rule. It does not require connected batteries, restart the shared serial-starter or reboot the system. Review the battery-specific limits in config.default.ini and put appropriate overrides in config.ini before connecting a battery. No private settings are copied from another system. Node-RED is left alone. If serial-starter has not loaded the rule, use the next planned restart. Confirm actual communication using the D-Bus readings and /Diagnostics/SuccessfulPolls. Successful registration alone cannot confirm communication.
+The installer registers the service template and the serial-starter discovery rule. It does not require connected batteries, restart the shared serial-starter or reboot the system. Review the communication settings and verify external charge control before connecting a battery. No private settings are copied from another system. Node-RED is left alone. If serial-starter has not loaded the rule, use the next planned restart. Confirm actual communication using the D-Bus readings and /Diagnostics/SuccessfulPolls. Successful registration alone cannot confirm communication.
 
 ### GUI v2 pages on first installation
 
@@ -44,7 +63,7 @@ Updates require the service template and USB launchers to reference the TFX dire
 
 The installer downloads the latest tfx-custom branch. It checks the staged driver with a private copy of config.ini, copies the existing contents directly into the dated backup directory and compares the backup before replacing files. Record the printed backup path. Retain enough space for each subsequent backup.
 
-The in-place update covers bms/daly.py, config.default.ini, dbus-serialbattery.py, dbushelper.py, utils.py and install.sh. Local scripts stay in place. Previous backups are preserved. The update does not search for or delete obsolete files.
+The in-place update covers battery.py, bms/daly.py, config.default.ini, dbus-serialbattery.py, dbushelper.py, utils.py and install.sh. Local scripts stay in place. Previous backups are preserved. The update does not search for or delete obsolete files.
 
 Updates never register, repair, replace or remove the plugin, even if it is absent or disabled. The live config.ini, QML, GUI plugins, Node-RED and detection cache are left in place. No enable.sh, overlay setup or GUI installation runs. Review the list before merging upstream dependencies outside this set.
 

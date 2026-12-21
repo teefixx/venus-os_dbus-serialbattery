@@ -2,6 +2,8 @@
 
 This branch supports serial Daly BMS devices at 9600 baud. Download [the current installer](INSTALL_TFX.md) and select option 7 for both first installation and updates.
 
+**Direct Daly data only.** This revision supplies no calculated charge limits, power, consumed Ah or cell spread. Check [the D-Bus changes](INSTALL_TFX.md#direct-daly-data) before updating Node-RED or DVCC integrations. The default poll interval is one second.
+
 See [TFX changes](TFX_CHANGES.md) and [test results](TEST_RESULTS.md). The following history and upstream documentation describe the original project. Multi-protocol functionality is available on the upstream reference branch.
 
 ## History

@@ -12,7 +12,7 @@ Base [99833373ff](https://github.com/mr-manuel/venus-os_dbus-serialbattery/commi
 
 Write /Settings/ResetSocTo (0–100), wait for successful completion and verify the value before writing 1 to /Settings/ResetSocToApply. Use a single writer. Apply snapshots the current target. The trigger returns to zero after acceptance, not hardware confirmation. A pending serial request rejects another apply. Verify the resulting SoC before issuing another command.
 
-With SOC_CALCULATION enabled, Apply changes the calculated SoC only. Serial Daly no longer resets on entry to float even if AUTO_RESET_SOC is enabled. Other drivers retain their own automatic reset policies. Site-specific controls remain in the private config.ini. GUI and installer files are unchanged.
+The direct RS485 revision blocks Apply if an old configuration still enables SOC_CALCULATION. Serial Daly no longer resets on entry to float even if AUTO_RESET_SOC is enabled. Other drivers retain their own automatic reset policies. Site-specific controls remain in the private config.ini. GUI and installer files are unchanged.
 
 ## Serial Daly runtime
 
@@ -49,3 +49,10 @@ These changes are specific to the TFX serial profile. Review the upstream poll l
 ## Independent TFX setup
 
 [3aa8d1c](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/3aa8d1c6bffe79f8c84e8f51025a7a8a24a4f052) removes directory migration and launcher rewrites from dbus-serialbattery/install.sh. The online installer and rc/post-hook.sh base setup decisions on the dedicated TFX directory. The previous package check rejects the new installer format before an older migration script can move files. Preserve this separation on upstream merges. Service names still overlap, so the installer checks for conflicting registrations. See INSTALL_TFX.md and TEST_RESULTS.md.
+
+
+## Direct RS485 measurements and explicit writes
+
+[83713b3](https://github.com/teefixx/venus-os_dbus-serialbattery/commit/83713b3d8c31cf7ca6134702c73c526ae538cd6c) removes local battery calculations from battery.py, dbushelper.py and dbus-serialbattery.py. The previous model could substitute estimates and smooth measurements even when Daly supplied data. bms/daly.py now passes through the current sample and uses reported cell extrema and temperature sensor IDs. MOS commands use the detected address. utils.py and config.default.ini retain transport and interface settings. The release workflow drops the obsolete telemetry edit. install.sh updates battery.py alongside the other driver files and checks the profile before deployment.
+
+Review this separation when merging upstream. Keep serial conversion, data validation, explicit controls, and connection monitoring. See INSTALL_TFX.md for unavailable D-Bus paths and TEST_RESULTS.md for coverage.

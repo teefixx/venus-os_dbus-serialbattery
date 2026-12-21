@@ -58,3 +58,10 @@ All 89 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passe
 ## Independent setup 3aa8d1c6bffe79f8c84e8f51025a7a8a24a4f052
 
 All 91 tests passed on Python 3.14.6. Bash syntax, Black and Flake8 checks passed. Isolated menu and local archive tests verified that the former directory and its files retained their contents, inodes and modification times during installation and update. The new configuration and dated backup contained no imported settings or private modules. Other cases covered conflicting boot entries, services and templates, a linked destination, a foreign launcher during update, two-service rollback and GUI preservation. No production installation or hardware tests were performed.
+
+
+## Direct RS485 driver 83713b3d8c31cf7ca6134702c73c526ae538cd6c
+
+All 94 tests passed on Python 3.14.6. Black, Flake8 and Bash syntax checks passed. Tests include a complete simulated 16-cell poll with framed replies, unfiltered signed current changes, independently reported cell extremes, remaining Ah, temperatures, alarm bits, unavailable values, disconnect permissions, explicit MOS and SoC writes, the legacy local reset guard and installer rollback including battery.py. A separate import and settings test used platform stubs for two device instances and ignored old calculated SoC and history entries.
+
+The tests did not use physical RS485 devices or the live Venus system. No verification of Node-RED logic, DVCC behavior, GUI rendering, CPU or RAM consumption on hardware is implied.
