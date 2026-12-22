@@ -65,17 +65,21 @@ BATTERY_CAPACITY = 280
 
 The default of 280 Ah applies to each BMS independently. Confirm it matches the battery label before use. A valid BMS value always takes priority. Updates preserve config.ini and a missing key inherits 280 from config.default.ini. Acceptable values are greater than zero and at most 5000 Ah. An explicitly empty value disables the fallback. Without both a serial identifier and a usable capacity, detection may fail because the driver cannot form an identifier.
 
-## Run the current installer
+## Install the menu once
 
-**Download the current installer before running menu 7.** Use a matching installer so battery.py and the D-Bus adapter update together. Older installers may reject this package. Run a fresh download from outside the driver directory. Use a root shell with Bash, Python 3, dbus-python, svc, svstat, curl, tar and enough space for staging and a full backup on /data (allow 16 MiB plus the size of the installed driver for option 7).
+Replace older menu copies once to get automatic installer loading. Use a root shell with Bash, Python 3, dbus-python, svc, svstat, curl, tar and space for staging and a full backup on /data. The commands below replace /data/install.sh only after a successful download and syntax check. Keep a separate copy if you customized that file.
 
 ```bash
-installer=$(mktemp /tmp/install-tfx.XXXXXX) &&
+installer=$(mktemp /data/.tfx-download.XXXXXX) &&
 curl -fsSL https://raw.githubusercontent.com/teefixx/venus-os_dbus-serialbattery/tfx-custom/dbus-serialbattery/install.sh -o "$installer" &&
-bash "$installer"
+bash -n "$installer" &&
+mv -f "$installer" /data/install.sh &&
+bash /data/install.sh
 ```
 
-Select **7** and confirm with **y**. Option 8 quits. Options 1–5 select other packages. Option 6 recognizes a TFX local archive. Non-TFX installation is blocked while the new TFX directory exists. The same automatic procedure runs without prompting with `bash "$installer" --tfx` after a successful download.
+For later updates run `bash /data/install.sh`, select **7** and review the prompt before confirming with **y**. Option 7 downloads one tfx-custom branch archive via HTTPS, checks the installer profile, handoff marker and Bash syntax, then runs the downloaded installer with that same archive. This keeps the installer and driver together even if the branch changes during the update. The local menu stays in place. Failed downloads or invalid installers stop the operation. The downloaded code runs as root, so use a trusted branch.
+
+Only menu 7 performs this handoff. Option 8 quits. Options 1–5 select other packages. Option 6 recognizes a local TFX archive. Non-TFX installation is blocked while the TFX directory exists. The noninteractive --tfx option uses the caller's installer logic so use a current script for that mode. USB installations continue to use their supplied files.
 
 ## Installation and backup locations
 
@@ -91,7 +95,7 @@ The installer stops running matches before replacing their launchers and preserv
 
 ### First install after uninstalling the previous driver
 
-An old service template can reappear when overlay-fs mounts the service directory. If setup stopped after the overlay helper printed `done.`, download the current installer and select option 7 again. Check for the final `TFX installed for serial discovery` message. This confirms registration only.
+An old service template can reappear when overlay-fs mounts the service directory. If setup stopped after the overlay helper printed `done.`, run the saved menu and select option 7 again. Check for the final `TFX installed for serial discovery` message. This confirms registration only.
 
 The installer accepts a leftover template only when the old app path is absent, the service and discovery checks pass, and the two regular executable scripts match the package exactly apart from the previous launcher path. Extra files, symlinks or modified scripts stop setup. The dated settings backup includes `service-template/run` and `service-template/log/run`. Only the launcher is replaced. On a handled failure the installer attempts to put the original launcher back. Shared overlay settings can remain active.
 
@@ -141,7 +145,7 @@ The installer downloads the latest tfx-custom branch. It checks the staged drive
 
 The in-place update covers battery.py, bms/daly.py, config.default.ini, dbus-serialbattery.py, dbushelper.py, utils.py, restart.sh and install.sh. Known stock disable, uninstall and GUI helper scripts can also be updated. Customized helpers stay in place. Previous backups are preserved. The update does not search for or delete obsolete files.
 
-Download the latest install.sh and choose 7. The update preserves config.ini, Node-RED and the detection cache. It leaves absent and customized plugins alone. For stock plugins 1.1 and 1.2 with the underscore identifier, the installer verifies both the enabled JSON and the embedded resource against the exact previous digest. After both service checks it backs up the enabled JSON as previous-gui.json and replaces it atomically. To restore this version use the same underscore path for the saved JSON and the corresponding embedded resource from the backup. A separate migration handles the older hyphenated plugin. Both the enabled dbus-serialbattery.json and bundled qml/plugin/v3.80_21.json must match the known previous SHA-256. A conflicting destination blocks migration. After service checks the installer publishes the compatible dbus_serialbattery registration and saves the previous enabled file as previous-gui.json in the dated backup. The previous embedded resource is also in the backup. For manual recovery of that version, restore the matching driver and embedded resource, remove only the newly installed stock registration and restore previous-gui.json at /data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json. Reload the web interface and check both individual battery entries on both displays.
+Run the saved menu and choose 7. The update preserves config.ini, Node-RED and the detection cache. It leaves absent and customized plugins alone. For stock plugins 1.1 and 1.2 with the underscore identifier, the installer verifies both the enabled JSON and the embedded resource against the exact previous digest. After both service checks it backs up the enabled JSON as previous-gui.json and replaces it atomically. To restore this version use the same underscore path for the saved JSON and the corresponding embedded resource from the backup. A separate migration handles the older hyphenated plugin. Both the enabled dbus-serialbattery.json and bundled qml/plugin/v3.80_21.json must match the known previous SHA-256. A conflicting destination blocks migration. After service checks the installer publishes the compatible dbus_serialbattery registration and saves the previous enabled file as previous-gui.json in the dated backup. The previous embedded resource is also in the backup. For manual recovery of that version, restore the matching driver and embedded resource, remove only the newly installed stock registration and restore previous-gui.json at /data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json. Reload the web interface and check both individual battery entries on both displays.
 
 Each restart waits up to 120 seconds for a new D-Bus owner, the original device instance, valid measurements, clear cable alarm, at least three successful polls and no current failure. Check cell readings and diagnostic counters afterwards.
 

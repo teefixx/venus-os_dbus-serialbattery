@@ -141,3 +141,7 @@ Code through 5795192bbecdba69bad585feee9f1e14a000e1ec. Reproduced the missing De
 Code through a69c3ef7f58adb49394e7487a304a84541c3b9fe. The final suite passed 211 tests after replacing the original four-page assumption with the requested three-page contract. Shell syntax, Black and Flake8 passed for changed scripts. A separate option 7 simulation with two services and the exact 1.2 JSON verified the backup and both updated copies.
 
 Qt 6.12.1 rendered both compact pages from the packaged RCC using Victron's PluginPage and PluginDevicePage with simulated PluginDataItem values. At 738 by 410 content pixels, all 16 cells and the five summary values fit together. General displayed five rows. Tested English and German catalogs, missing values and a high voltage alarm. Some captions remain English. Physical display and web client verification require deployment.
+
+## Option 7 handoff
+
+dcc9dffb3f158100ed99530784c72ce5a352ded5 passed 220 pytest cases, Bash syntax, Black and Flake8. Nine focused cases covered executing a distinct packaged installer in a single archive download, network failure, corrupt archive, missing script, wrong profile, syntax errors, incompatible menu, cancellation and child error propagation. The temporary Venus layout used simulated downloads, services and D-Bus. No production deployment was performed.
