@@ -12,7 +12,7 @@ from PySide6.QtCore import QFile, QLibraryInfo, QResource
 src = Path(__file__).resolve().parent
 target = src.parent / "dbus-serialbattery/qml/plugin/v3.80_21.json"
 plugin = json.loads(target.read_text())
-plugin.update(version="1.3", requiredGuiPluginsVersion="1.0")
+plugin.update(version="1.4", requiredGuiPluginsVersion="1.0")
 with tempfile.TemporaryDirectory() as work:
     folder = Path(work)
     old = str(folder / "previous.rcc")

@@ -514,9 +514,26 @@ def test_gui_resource_matches_flashmq_and_has_no_balancer():
     assert len(pages) == len(plugin["integrations"]) == 3
     assert "TimeToSoc".encode("utf-16-be") not in blob
     assert not list((DRIVER.parent / "gui-v2").glob("*TimeToSoc.qml"))
-    assert plugin["version"] == "1.3"
+    assert plugin["version"] == "1.4"
     assert sum(b"component Caption:" in page for page in pages) == 2
+    import hashlib
+
+    digest = hashlib.sha256((DRIVER / RESOURCE).read_bytes()).hexdigest()
+    assert f'current_gui = "{digest}"' in (DRIVER / "install.sh").read_text()
+    assert all(b"PluginItemListView" in page for page in pages)
+    general, cells, settings = [next(page for page in pages if title in page) for title in (b"general_title", b"cell_voltages_title", b"settings_title")]
+    for page in (general, cells):
+        assert b"PluginListSetting" in page and b"PluginQuantityLabel" in page
+        assert b"overviewLabelWidth" in page and b"Math.floor" in page
+    assert b"wideColumns: 6" in general and b"/CurrentAvg" in general and b"/InstalledCapacity" in general
+    assert b"wideColumns: 5" in cells and b"wideColumns: 4" in cells and b"cellVoltageMeanDiff" in cells
+    assert [int(i) for i in re.findall(rb"CellRow { firstCell: (\d+) }", cells)] == list(range(1, 33, 4))
+    assert b"PluginPalette.color_info" in cells and b"PluginPalette.color_critical" in cells
+    assert b"PluginSettingsListHeader" in settings and b"/Io/AllowToDischarge" in settings
+    assert settings.count(b"applyItem.setValue(1)") == 1 and b"onAccepted:" in settings and b"reset.checkWriteAccessLevel()" in settings
     combined = b"".join(pages)
+    for path in (b"/Info/MaxChargeVoltage", b"/Info/MaxChargeCurrent", b"/Info/MaxDischargeCurrent", b"/TimeToSoC/", b"/Heating"):
+        assert path not in combined
     for path in (b"/Balances/", b"/Io/AllowToBalance", b"/Settings/TurnBalancingOff"):
         assert path not in combined
     for path in (b"/Alarms/CellImbalance", b"/Voltages/Cell", b"/System/MOSTemperature"):
@@ -845,7 +862,12 @@ def previous_gui(root, digest):
 
 @pytest.mark.parametrize("case", ["stock", "custom", "rollback"])
 @pytest.mark.parametrize(
-    "digest", ["901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10", "3820a9b24866918c122076d568673a3d4aa82671e321ecddf17568a05492c008"]
+    "digest",
+    [
+        "50433bc59d068a86777e0e357325be5a07e476ce514a4b46a8667ff13583bfd3",
+        "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10",
+        "3820a9b24866918c122076d568673a3d4aa82671e321ecddf17568a05492c008",
+    ],
 )
 def test_gui_api_upgrade(tmp_path, install, case, digest):
     run, package, _ = install

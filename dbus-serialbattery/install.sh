@@ -691,8 +691,9 @@ def stock(path, digest):
             and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
 
 
-current_gui = "50433bc59d068a86777e0e357325be5a07e476ce514a4b46a8667ff13583bfd3"
+current_gui = "08d18497c0200852e2684e6da6fb405362cc2db45af4b3cdc0e82e6508321f9d"
 stock_versions = (
+    "50433bc59d068a86777e0e357325be5a07e476ce514a4b46a8667ff13583bfd3",  # 1.3
     "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10",  # 1.1
     "3820a9b24866918c122076d568673a3d4aa82671e321ecddf17568a05492c008",  # 1.2
 )
@@ -848,7 +849,7 @@ try:
         if not stock(new, current_gui):
             replace(new, saved.read_bytes())
             raise RuntimeError("GUI verification failed")
-        print("Updated stock TFX plugin to 1.3 (compact battery pages)")
+        print("Updated stock TFX plugin to 1.4 (Daly pages adapted from mr-manuel)")
     if migrate:
         if not stock(old, previous) or any(p.is_symlink() for p in (new.parent, new.parent.parent)):
             raise RuntimeError("GUI registration changed during update")
