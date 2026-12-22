@@ -65,19 +65,41 @@ BATTERY_CAPACITY = 280
 
 The default of 280 Ah applies to each BMS independently. Confirm it matches the battery label before use. A valid BMS value always takes priority. Updates preserve config.ini and a missing key inherits 280 from config.default.ini. Acceptable values are greater than zero and at most 5000 Ah. An explicitly empty value disables the fallback. Without both a serial identifier and a usable capacity, detection may fail because the driver cannot form an identifier.
 
-## Install the menu once
+## Download and start the menu in the driver directory
 
-Replace older menu copies once to get automatic installer loading. Use a root shell with Bash, Python 3, dbus-python, svc, svstat, curl, tar and space for staging and a full backup on /data. The commands below replace /data/install.sh only after a successful download and syntax check. Keep a separate copy if you customized that file.
+The menu is /data/apps/dbus-serialbattery-tfx/install.sh. Use a root shell with Bash, /dev/fd, Python 3, dbus-python, svc, svstat, curl, tar and space for staging and a full backup on /data. Run these commands from outside the driver directory for a first installation or when upgrading an older menu.
 
 ```bash
-installer=$(mktemp /data/.tfx-download.XXXXXX) &&
-curl -fsSL https://raw.githubusercontent.com/teefixx/venus-os_dbus-serialbattery/tfx-custom/dbus-serialbattery/install.sh -o "$installer" &&
-bash -n "$installer" &&
-mv -f "$installer" /data/install.sh &&
-bash /data/install.sh
+(
+    set -e
+    app=/data/apps/dbus-serialbattery-tfx
+    test ! -L "$app"
+    mkdir -p "$app"
+    file=$(mktemp "$app/.install.sh.XXXXXX")
+    trap 'rm -f "$file"' EXIT
+    curl -q -fsSL https://raw.githubusercontent.com/teefixx/venus-os_dbus-serialbattery/tfx-custom/dbus-serialbattery/install.sh -o "$file"
+    bash -n "$file"
+    grep -Fxq '# TFX menu handoff v1' "$file"
+    if [ -e "$app/install.sh" ] || [ -L "$app/install.sh" ]; then
+        # Leave the installed menu intact until the normal backup and update.
+        exec 3< "$file"
+        rm -f "$file"
+        bash /dev/fd/3
+    else
+        chmod 755 "$file"
+        mv "$file" "$app/install.sh"
+        bash "$app/install.sh"
+    fi
+)
 ```
 
-For later updates run `bash /data/install.sh`, select **7** and review the prompt before confirming with **y**. Option 7 downloads one tfx-custom branch archive via HTTPS, checks the installer profile, handoff marker and Bash syntax, then runs the downloaded installer with that same archive. This keeps the installer and driver together even if the branch changes during the update. The local menu stays in place. Failed downloads or invalid installers stop the operation. The downloaded code runs as root, so use a trusted branch.
+For subsequent updates use the installed menu directly.
+
+```bash
+bash /data/apps/dbus-serialbattery-tfx/install.sh
+```
+
+Select **7** and review the prompt before confirming with **y**. The menu downloads one tfx-custom archive via HTTPS and extracts its new installer to a private temporary file inside the driver directory. It checks the profile, handoff marker and Bash syntax. It opens that file and removes its temporary name before running it through /dev/fd/3, leaving the terminal available for confirmation. The driver and installer come from the same snapshot. Archive staging and dated backups stay under /data/apps. The installed menu is updated with the driver. The updater leaves old standalone menu files elsewhere alone. Failed downloads or invalid installers stop the operation. The downloaded code runs as root, so use a trusted branch.
 
 Only menu 7 performs this handoff. Option 8 quits. Options 1–5 select other packages. Option 6 recognizes a local TFX archive. Non-TFX installation is blocked while the TFX directory exists. The noninteractive --tfx option uses the caller's installer logic so use a current script for that mode. USB installations continue to use their supplied files.
 
@@ -85,7 +107,7 @@ Only menu 7 performs this handoff. Option 8 quits. Options 1–5 select other pa
 
 The active directory is `/data/apps/dbus-serialbattery-tfx`. Backups are separate directories under `/data/apps/`. The first backup of the day is named `dbus-serialbattery-tfx.YYYY-MM-DD` using the date on Venus OS. Additional backups use `.2`, `.3` and so on. Existing backups stay where they are. Keep the path printed by the installer.
 
-Menu 7 uses only `/data/apps/dbus-serialbattery-tfx` to choose between a new installation and an update. An inactive `/data/apps/dbus-serialbattery` directory can stay in place. The TFX installer leaves this directory in place and copies only its config.ini on first installation.
+Menu 7 treats a missing driver directory or a directory containing only a regular TFX handoff installer as a first installation. It preserves that initial menu in the dated backup under menu/install.sh and restores it on handled registration failure. Extra files, hidden files and links disqualify a menu-only directory. An existing driver still requires its active config.ini. An inactive `/data/apps/dbus-serialbattery` directory can stay in place. The TFX installer leaves this directory in place and copies only its config.ini on first installation.
 
 The two drivers share serial service names. Old boot entries, conflicting discovery rules and unknown service scripts still block setup.
 

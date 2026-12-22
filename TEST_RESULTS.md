@@ -145,3 +145,7 @@ Qt 6.12.1 rendered both compact pages from the packaged RCC using Victron's Plug
 ## Option 7 handoff
 
 dcc9dffb3f158100ed99530784c72ce5a352ded5 passed 220 pytest cases, Bash syntax, Black and Flake8. Nine focused cases covered executing a distinct packaged installer in a single archive download, network failure, corrupt archive, missing script, wrong profile, syntax errors, incompatible menu, cancellation and child error propagation. The temporary Venus layout used simulated downloads, services and D-Bus. No production deployment was performed.
+
+## Driver directory installer
+
+Commit 752026d25699e105237d1f8c72ccaf2cb59cae19 passed 227 tests in the isolated suite. Installer checks included first install with only the menu, update with configuration and menu backup, cancellation, recovery after registration failure, hidden files, links and unrelated content. Bash syntax and Python formatting and lint checks passed. The initial download block from INSTALL_TFX.md was also exercised with mocked downloads and services for first installation and update. Both left the packaged install.sh in the driver directory and created no /data/install.sh. No live Venus OS installation or hardware test was performed.
