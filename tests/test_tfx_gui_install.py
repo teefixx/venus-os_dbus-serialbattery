@@ -158,7 +158,7 @@ class Interface:
 """,
     )
 
-    def run(version="v3.90~19", fail=False, cli=False, local=None):
+    def run(version="v3.90~19", fail=False, cli=False, local=None, answer="y"):
         write(opt / "version", version + "\n")
         for service in (root / "service").glob("dbus-serialbattery.*"):
             if not (root / "mock-logs").exists():
@@ -167,7 +167,7 @@ class Interface:
             archive.add(package, arcname=package.name if local else package.parent.name + "/" + package.name)
         env = dict(os.environ, ROOT=str(root), PATH=str(root / "bin") + os.pathsep + os.environ["PATH"], PYTHONPATH=str(root / "bin"))
         args = [local, str(root / "usb.ini")] if local else (["--tfx"] if cli else [])
-        result = subprocess.run(["bash", "menu"] + args, cwd=root, env=env, text=True, input="7\ny\n", capture_output=True, timeout=25)
+        result = subprocess.run(["bash", "menu"] + args, cwd=root, env=env, text=True, input=f"7\n{answer}\n", capture_output=True, timeout=25)
         assert (result.returncode != 0) == fail, result.stdout + result.stderr
         assert not (root / "unexpected").exists()
         assert (root / "data/node-red/flows.json").read_text() == "[]"
@@ -831,7 +831,7 @@ def previous_gui(root, digest):
 
     # Substitute a small test payload for a historical resource in the sandbox only.
     text = "legacy GUI " + digest
-    menu = root / "menu"
+    menu = root / "venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery/install.sh"
     assert digest in menu.read_text()
     menu.write_text(menu.read_text().replace(digest, hashlib.sha256(text.encode()).hexdigest()))
     return text
@@ -901,3 +901,48 @@ def test_invalid_hyphenated_gui_update(tmp_path, install, case):
         assert new.is_symlink() == (case == "link")
         if case == "conflict":
             assert new.read_text() == "unrelated"
+
+
+def test_menu_uses_downloaded_installer_once(tmp_path, install):
+    run, package, shim = install
+    latest = package / "install.sh"
+    latest.write_text(latest.read_text().replace("Continue with TFX?", "Latest TFX?").replace("> Selected: tfx", "HANDOFF_OK"))
+    shim(
+        "curl",
+        """if [[ "$1" == -s ]]; then echo dummy; exit 0; fi
+[[ "$*" == *https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom* ]] || exit 1
+echo download >> "$ROOT/downloads"
+cp "$ROOT/archive.tgz" "${!#}" """,
+    )
+    result = run()
+    assert result.stdout.count("HANDOFF_OK") == result.stdout.count("Welcome to") == 1
+    assert (tmp_path / "downloads").read_text().splitlines() == ["download"]
+    assert (tmp_path / APP / "install.sh").read_bytes() == latest.read_bytes()
+    assert not list((tmp_path / "data/apps").glob(".tfx-menu.*"))
+
+
+@pytest.mark.parametrize("case", ["offline", "corrupt", "missing", "profile", "syntax", "old", "cancel", "child_error"])
+def test_menu_handoff_stops_safely(tmp_path, install, case):
+    run, package, shim = install
+    script = package / "install.sh"
+    if case == "offline":
+        shim("curl", 'if [[ "$1" == -s ]]; then echo dummy; else exit 22; fi')
+    elif case == "corrupt":
+        shim("curl", 'if [[ "$1" == -s ]]; then echo dummy; else echo broken > "${!#}"; fi')
+    elif case == "missing":
+        script.unlink()
+    elif case == "profile":
+        script.write_text(script.read_text().replace("TFX_PROFILE=daly-rs485", "TFX_PROFILE=other"))
+    elif case == "syntax":
+        script.write_text(script.read_text() + "\nif then\n")
+    elif case == "old":
+        script.write_text(script.read_text().replace("# TFX menu handoff v1", ""))
+    elif case == "child_error":
+        script.write_text(script.read_text().replace('echo "> Selected: tfx"', "exit 37"))
+    result = run(answer="n" if case == "cancel" else "y", fail=case != "cancel")
+    if case == "child_error":
+        assert result.returncode == 37
+    assert not (tmp_path / APP).exists()
+    assert not (tmp_path / PLUGIN).exists()
+    assert not (tmp_path / "discovered").exists()
+    assert not list((tmp_path / "data/apps").glob(".tfx-*"))

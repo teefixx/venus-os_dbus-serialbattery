@@ -62,9 +62,11 @@ function restore_config {
 
 
 
-echo
-echo "*** Welcome to the dbus-serialbattery installer (mr-manuel + TFX by teefixx)! ***"
-echo
+if [[ "${1:-}" != --tfx-menu-archive ]]; then
+    echo
+    echo "*** Welcome to the dbus-serialbattery installer (mr-manuel + TFX by teefixx)! ***"
+    echo
+fi
 
 
 
@@ -469,6 +471,32 @@ TFX_LINK
     fi
 )
 
+tfx_download_archive() {
+    local url=https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom
+    echo "Downloading installer and driver from teefixx/tfx-custom..."
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 180 "$url" -o "$1"
+}
+
+# Stable entry point for option 7. Run the installer and driver from one branch snapshot.
+tfx_latest_menu() (
+    set -e
+    umask 077
+    local stage archive installer
+    stage=$(mktemp -d /data/apps/.tfx-menu.XXXXXX)
+    trap 'rm -rf "$stage"' EXIT
+    archive="$stage/tfx.tar.gz"
+    installer="$stage/install.sh"
+    tfx_download_archive "$archive" || { echo "TFX download failed. Installation cancelled." >&2; exit 1; }
+    tar -xOzf "$archive" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery/install.sh > "$installer" ||
+        { echo "Cannot extract TFX installer." >&2; exit 1; }
+    if ! grep -Fxq "readonly TFX_APP=$TFX_APP TFX_PROFILE=$TFX_PROFILE" "$installer" ||
+       ! grep -Fxq '# TFX menu handoff v1' "$installer" || ! bash -n "$installer"; then
+        echo "Invalid or incompatible TFX installer. Installation cancelled." >&2
+        exit 1
+    fi
+    bash "$installer" --tfx-menu-archive "$archive"
+)
+
 # Keep TFX out of the upstream download and destructive replacement paths.
 install_tfx() (
     set -e
@@ -476,7 +504,6 @@ install_tfx() (
     local -r app=$TFX_APP
     echo "Daly RS485 only. This driver supplies no DVCC setpoints."
     local work source backup
-    local url=https://codeload.github.com/teefixx/venus-os_dbus-serialbattery/tar.gz/refs/heads/tfx-custom
     local first=0
     if [[ -L "$app" || -e /data/etc/dbus-serialbattery || -e /opt/victronenergy/dbus-serialbattery ]]; then
         echo "Check legacy or linked installations first." >&2
@@ -502,9 +529,12 @@ install_tfx() (
         tar -xzf "$1" -C "$work" dbus-serialbattery
         source="$work/dbus-serialbattery"
     else
-        echo "Downloading teefixx/tfx-custom..."
-        curl -fSL --retry 2 --connect-timeout 20 --max-time 180 "$url" -o "$work/tfx.tar.gz"
-        tar -xzf "$work/tfx.tar.gz" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
+        local archive=${3:-}
+        if [[ -z "$archive" ]]; then
+            archive="$work/tfx.tar.gz"
+            tfx_download_archive "$archive"
+        fi
+        tar -xzf "$archive" -C "$work" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery
         source="$work/venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery"
     fi
     grep -Fxq "readonly TFX_APP=$TFX_APP TFX_PROFILE=$TFX_PROFILE" "$source/install.sh" || { echo "Incompatible TFX package." >&2; exit 1; }
@@ -886,23 +916,8 @@ if [ -z "$1" ]; then
                 break
                 ;;
             "TFX - teefixx/tfx-custom (automatic install or update)")
-                if [[ -e "$TFX_APP" ]]; then
-                    echo "Back up, upgrade the stock TFX GUI plugin if present and restart Daly services one at a time."
-                else
-                    echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
-                    echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately."
-                fi
-                config_path=$(tfx_config_source)
-                if [[ -n "$config_path" ]]; then
-                    echo "Using existing configuration: $config_path"
-                else
-                    echo "New Daly defaults: current sign +1, fallback 280 Ah."
-                fi
-                echo "Daly readings with smoothed current, power, consumed Ah and cell spread. No calculated DVCC limits."
-                read -r -p "Continue with TFX? [y/N] " answer || exit 1
-                [[ "$answer" == [Yy] ]] || exit 0
-                version=tfx
-                break
+                tfx_latest_menu
+                exit $?
                 ;;
             "quit")
                 exit 0
@@ -929,6 +944,28 @@ if [ -z "$1" ]; then
     elif [ "$version" = "local tar file" ]; then
         version="local"
     fi
+
+# TFX menu handoff v1
+elif [[ "$1" == --tfx-menu-archive ]]; then
+    [[ $# == 2 && -s "$2" ]] || exit 1
+    if [[ -e "$TFX_APP" ]]; then
+        echo "Back up, upgrade the stock TFX GUI plugin if present and restart Daly services one at a time."
+    else
+        echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
+        echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately."
+    fi
+    config_path=$(tfx_config_source)
+    if [[ -n "$config_path" ]]; then
+        echo "Using existing configuration: $config_path"
+    else
+        echo "New Daly defaults: current sign +1, fallback 280 Ah."
+    fi
+    echo "Daly readings with smoothed current, power, consumed Ah and cell spread. No calculated DVCC limits."
+    read -r -p "Continue with TFX? [y/N] " answer || exit 1
+    [[ "$answer" == [Yy] ]] || exit 0
+    echo "> Selected: tfx"
+    install_tfx "" "" "$2"
+    exit $?
 
 elif [ "$1" = "--tfx" ]; then
     version=tfx
