@@ -197,7 +197,7 @@ def test_first_install(tmp_path, install, version):
     assert "BATTERY_CAPACITY = 280" in config.splitlines()
 
 
-@pytest.mark.parametrize("fault", ["general", "cell_voltages", "settings", "time_to_soc", "wrong_title", "duplicate"])
+@pytest.mark.parametrize("fault", ["general", "cell_voltages", "settings", "wrong_title", "duplicate"])
 def test_reject_incomplete_gui(tmp_path, install, fault):
     run, package, _ = install
     data = json.loads((package / RESOURCE).read_text())
@@ -507,7 +507,11 @@ def test_gui_resource_matches_flashmq_and_has_no_balancer():
             assert b"DeviceListPluginPage" not in data and b"Victron.VenusOS" not in data
             assert data in [path.read_bytes() for path in (DRIVER.parent / "gui-v2").glob("*.qml")]
             pages.append(data)
-    assert len(pages) == 4
+    assert len(pages) == len(plugin["integrations"]) == 3
+    assert "TimeToSoc".encode("utf-16-be") not in blob
+    assert not list((DRIVER.parent / "gui-v2").glob("*TimeToSoc.qml"))
+    assert plugin["version"] == "1.3"
+    assert sum(b"component Caption:" in page for page in pages) == 2
     combined = b"".join(pages)
     for path in (b"/Balances/", b"/Io/AllowToBalance", b"/Settings/TurnBalancingOff"):
         assert path not in combined
@@ -834,11 +838,14 @@ def previous_gui(root, digest):
 
 
 @pytest.mark.parametrize("case", ["stock", "custom", "rollback"])
-def test_gui_api_upgrade(tmp_path, install, case):
+@pytest.mark.parametrize(
+    "digest", ["901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10", "3820a9b24866918c122076d568673a3d4aa82671e321ecddf17568a05492c008"]
+)
+def test_gui_api_upgrade(tmp_path, install, case, digest):
     run, package, _ = install
     run()
     add_service(tmp_path)
-    original = previous_gui(tmp_path, "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10")
+    original = previous_gui(tmp_path, digest)
     embedded = tmp_path / APP / RESOURCE
     active = tmp_path / PLUGIN
     write(embedded, original)

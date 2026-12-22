@@ -85,9 +85,11 @@ if plugin.get("name") != "dbus_serialbattery":
 resource = base64.b64decode(plugin["resource"], validate=True)
 if not resource.startswith(b"qres") or "dbus_serialbattery".encode("utf-16-be") not in resource:
     raise SystemExit("Invalid GUI v2 Qt resource")
-pages = {"": "general", "CellVoltages": "cell_voltages", "Settings": "settings", "TimeToSoc": "time_to_soc"}
+pages = {"": "general", "CellVoltages": "cell_voltages", "Settings": "settings"}
 entries = [entry for entry in plugin["integrations"]
            if entry.get("type") == 2 and str(entry.get("productId")).lower() == "0xba77"]
+if len(plugin["integrations"]) != len(pages):
+    raise SystemExit("Missing or invalid GUI v2 page registration count")
 for suffix, title in pages.items():
     page = "PageBatteryDbusSerialbattery" + suffix + ".qml"
     titles = [entry.get("title") for entry in entries if entry.get("url") == "qrc:/dbus_serialbattery/" + page]
@@ -454,7 +456,7 @@ TFX_LINK
     trap - EXIT
     if [[ "$gui_mode" != unsupported ]]; then
         touch -c "$enabled/dbus_serialbattery" || echo "Check GUI v2 plugin reload." >&2
-        echo "GUI v2 plugin registered for General, Cell Voltages, Settings and Time to SoC."
+        echo "GUI v2 plugin registered for General, Cell Voltages and Settings."
     fi
     echo "TFX installed for serial discovery."
     echo "No charge limits are provided. Check external control before use."
@@ -616,9 +618,13 @@ def stock(path, digest):
             and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
 
 
-current_gui = "3820a9b24866918c122076d568673a3d4aa82671e321ecddf17568a05492c008"
-legacy_gui = "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10"
-upgrade_gui = stock(new, legacy_gui) and stock(app / resource, legacy_gui)
+current_gui = "50433bc59d068a86777e0e357325be5a07e476ce514a4b46a8667ff13583bfd3"
+stock_versions = (
+    "901c8f0c89af3ee38870b6b29c0473a3edab2981fb99fd24e975a3216d693e10",  # 1.1
+    "3820a9b24866918c122076d568673a3d4aa82671e321ecddf17568a05492c008",  # 1.2
+)
+legacy_gui = next((digest for digest in stock_versions if stock(new, digest) and stock(app / resource, digest)), None)
+upgrade_gui = legacy_gui is not None
 if upgrade_gui:
     if not stock(source / resource, current_gui) or old.exists() or old.is_symlink():
         raise SystemExit("Unexpected GUI package or conflicting registration")
@@ -758,7 +764,7 @@ try:
         if not stock(new, current_gui):
             replace(new, saved.read_bytes())
             raise RuntimeError("GUI verification failed")
-        print("Updated stock TFX plugin to Victron.GuiPlugins 1.0")
+        print("Updated stock TFX plugin to 1.3 (compact battery pages)")
     if migrate:
         if not stock(old, previous) or any(p.is_symlink() for p in (new.parent, new.parent.parent)):
             raise RuntimeError("GUI registration changed during update")
