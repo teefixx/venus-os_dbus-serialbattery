@@ -149,3 +149,11 @@ dcc9dffb3f158100ed99530784c72ce5a352ded5 passed 220 pytest cases, Bash syntax, B
 ## Driver directory installer
 
 Commit 752026d25699e105237d1f8c72ccaf2cb59cae19 passed 227 tests in the isolated suite. Installer checks included first install with only the menu, update with configuration and menu backup, cancellation, recovery after registration failure, hidden files, links and unrelated content. Bash syntax and Python formatting and lint checks passed. The initial download block from INSTALL_TFX.md was also exercised with mocked downloads and services for first installation and update. Both left the packaged install.sh in the driver directory and created no /data/install.sh. No live Venus OS installation or hardware test was performed.
+
+## Sequential rediscovery and Daly startup identity
+
+Tested 55b55d78328ec07221804cef9826609dc653d5de and 732b1b220e60a613a802cdf85a1fe5254388c575 together. The final isolated run passed all 239 tests on Python 3.14. Bash syntax checks passed for install.sh and restart.sh. Black and flake8 passed for changed Python files.
+
+The missing identity and delayed rediscovery tests both failed against 5bb89af8c68880a358ebe5f6e28ac6f712b96801 before the fix. New coverage includes incomplete and unordered frames, retry with a real code and fallback capacity, a blank code with verified date and rated capacity, explicit port identification, changed D-Bus instance or serial, missing rule, stopped discovery and supervised rollback. Simulated discovery delays and D-Bus changes exercise the update deadline without real waiting. A forced driver start during the supervised update fails the test.
+
+No Venus OS access, hardware test or production deployment was performed for this revision. Actual firmware probe scheduling and physical RS485 responses remain unverified.

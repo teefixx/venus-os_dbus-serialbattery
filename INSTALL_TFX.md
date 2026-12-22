@@ -63,7 +63,11 @@ A new configuration includes the following setting. Edit the existing DEFAULT se
 BATTERY_CAPACITY = 280
 ```
 
-The default of 280 Ah applies to each BMS independently. Confirm it matches the battery label before use. A valid BMS value always takes priority. Updates preserve config.ini and a missing key inherits 280 from config.default.ini. Acceptable values are greater than zero and at most 5000 Ah. An explicitly empty value disables the fallback. Without both a serial identifier and a usable capacity, detection may fail because the driver cannot form an identifier.
+The default of 280 Ah applies to each BMS independently. Confirm it matches the battery label before use. A valid BMS value always takes priority. Updates preserve config.ini and a missing key inherits 280 from config.default.ini. Acceptable values are greater than zero and at most 5000 Ah. An explicitly empty value disables the fallback. The fallback can supply capacity after a reliable identification. The driver never combines a missing production date with a configured capacity to invent a new battery identity.
+
+### Identification at startup
+
+Daly discovery retries the five-frame 0x57 battery code up to three times per probe. Missing, truncated, unordered or undecodable replies fail identification and the normal probe loop can retry. A complete blank code requires a valid 0x53 production date and measured 0x50 rated capacity. Devices without 0x57 support may therefore fail detection. Explicit port identification (USE_PORT_AS_UNIQUE_ID = True) remains supported. Do not switch identity modes to work around a transient error because this can change D-Bus assignments.
 
 ## Download and start the menu in the driver directory
 
@@ -139,7 +143,7 @@ The installer downloads tfx-custom, stages the selected configuration and valida
 
 Once registration succeeds the installer calls `restart.sh --discover`. This restarts the shared serial-starter once to load its rules. Serial discovery can pause briefly. Existing USB controllers, GUI, FlashMQ and Node-RED are left alone. A stopped serial-starter or a failed restart produces an error and leaves the installed files intact. The script checks the supervisor PID and monitors D-Bus for about two minutes. Compare the printed online ports and device instances with the expected hardware. An unattached battery may never produce a service. If none is confirmed, the installer warns and retains the registration for later attachment. The standalone discovery command returns 3 in that case.
 
-Existing supervised TFX services can remain down after reinstallation. Discovery and update preparation check the service and its logger before starting a stopped driver on a present, available port. A stopped logger starts first. A multilog process writing to a deleted or replaced current file is restarted and checked against the live file. Inspect /var/log/dbus-serialbattery.ttyUSB*/current on Venus OS. Uninstallation waits for verified drivers and loggers to stop before optional log removal.
+Existing supervised TFX services can remain down after reinstallation. First-install discovery checks the service and logger before recovering an idle, stopped driver. Updates and normal restarts leave driver startup to serial-starter. If discovery cannot recover a stopped service, check the supervisor and port logs before retrying. A stopped logger starts first. A multilog process writing to a deleted or replaced current file is restarted and checked against the live file. Inspect /var/log/dbus-serialbattery.ttyUSB*/current on Venus OS. Uninstallation waits for verified drivers and loggers to stop before optional log removal.
 
 ### Restart the driver after changing config.ini
 
@@ -147,7 +151,7 @@ Existing supervised TFX services can remain down after reinstallation. Discovery
 bash /data/apps/dbus-serialbattery-tfx/restart.sh
 ```
 
-This restarts identified serial Daly services one at a time using svc. It checks the launcher and D-Bus identity, then waits for a different owner, the same instance, valid voltage and state of charge, a clear cable alarm, three successful polls and no consecutive failures. If a restart fails, the remaining ports stay untouched. This command does not restart shared discovery. If no service exists, check the wiring, serial-starter logs and registered configuration first.
+This stops identified Daly services one at a time with svc -d and waits for serial-starter to probe and start each port. It checks the discovery rule and running supervisor first. It checks the launcher and D-Bus identity, then waits for a different owner, the same instance, valid voltage and state of charge, a clear cable alarm, three successful polls and no consecutive failures. If a restart fails, the remaining ports stay untouched. This command does not restart shared discovery. If no service exists, check the wiring, serial-starter logs and registered configuration first.
 
 ### GUI v2 pages on first installation
 
@@ -169,7 +173,7 @@ The in-place update covers battery.py, bms/daly.py, config.default.ini, dbus-ser
 
 Run the saved menu and choose 7. The update preserves config.ini, Node-RED and the detection cache. It leaves absent and customized plugins alone. For stock plugins 1.1 and 1.2 with the underscore identifier, the installer verifies both the enabled JSON and the embedded resource against the exact previous digest. After both service checks it backs up the enabled JSON as previous-gui.json and replaces it atomically. To restore this version use the same underscore path for the saved JSON and the corresponding embedded resource from the backup. A separate migration handles the older hyphenated plugin. Both the enabled dbus-serialbattery.json and bundled qml/plugin/v3.80_21.json must match the known previous SHA-256. A conflicting destination blocks migration. After service checks the installer publishes the compatible dbus_serialbattery registration and saves the previous enabled file as previous-gui.json in the dated backup. The previous embedded resource is also in the backup. For manual recovery of that version, restore the matching driver and embedded resource, remove only the newly installed stock registration and restore previous-gui.json at /data/apps/enabled/dbus-serialbattery/gui-v2/dbus-serialbattery.json. Reload the web interface and check both individual battery entries on both displays.
 
-Each restart waits up to 120 seconds for a new D-Bus owner, the original device instance, valid measurements, clear cable alarm, at least three successful polls and no current failure. Check cell readings and diagnostic counters afterwards.
+Each update restart waits up to 120 seconds for serial-starter to return a new D-Bus owner, the original /Serial and /DeviceInstance, valid measurements, clear cable alarm, at least three successful polls and no current failure. Check cell readings and diagnostic counters afterwards. Neither update nor rollback forces svc -u on the battery during the scan. If rediscovery fails, examine /var/log/serial-starter/current and the affected battery log. The files can be restored while the service is still unavailable.
 
 ## Recovery
 
