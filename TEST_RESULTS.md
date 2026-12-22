@@ -135,3 +135,9 @@ Code through dcb4d5d40d03becf82d154278528431753548986. The previous web client l
 Code through 5795192bbecdba69bad585feee9f1e14a000e1ec. Reproduced the missing DeviceListPluginPage error by opening all four entries in the installed web GUI before the change. Victron's plugin compiler identified API 1.0 for the new pages. Qt 6.12.1 created all four components from the built resource twice using the upstream PluginPage and PluginDevicePage QML, simulated service properties, mock widgets and data items. General exposed 31 entries and Cell Voltages exposed 21 for a simulated 16-cell device. Eight catalogs loaded. No writes to real devices.
 
 209 tests passed after correcting the rollback fixture to include the port used to inject the failure. All nine migration cases passed separately. An additional simulated update used the byte-exact old underscore package with two mock services and verified the backup and both installed copies. Bash syntax and Python formatting/lint checks passed. On-device rendering, real controls and web rendering of the new package still need verification.
+
+## Compact GUI 1.3
+
+Code through a69c3ef7f58adb49394e7487a304a84541c3b9fe. The final suite passed 211 tests after replacing the original four-page assumption with the requested three-page contract. Shell syntax, Black and Flake8 passed for changed scripts. A separate option 7 simulation with two services and the exact 1.2 JSON verified the backup and both updated copies.
+
+Qt 6.12.1 rendered both compact pages from the packaged RCC using Victron's PluginPage and PluginDevicePage with simulated PluginDataItem values. At 738 by 410 content pixels, all 16 cells and the five summary values fit together. General displayed five rows. Tested English and German catalogs, missing values and a high voltage alarm. Some captions remain English. Physical display and web client verification require deployment.

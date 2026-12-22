@@ -120,3 +120,8 @@ All four menus registered but failed on open because DeviceListPluginPage was un
 - 5795192bbecdba69bad585feee9f1e14a000e1ec extends install.sh and the migration tests to update a matching stock plugin in place. Customized GUI files remain protected. See INSTALL_TFX.md.
 
 To rebuild run python3 gui-v2/build.py with PySide6 Essentials 6.12.1. It retains the bundled translations. Record the resulting SHA-256 as current_gui in install.sh and account for the previous stock version when changing the package.
+
+## Compact pages in plugin 1.3
+
+- 10bf1dd3f943440f4dc7cb285d92dc55dded59bd updates gui-v2/PageBatteryDbusSerialbattery.qml and the CellVoltages page, removes TimeToSoc and rebuilds the resource with gui-v2/build.py. The former vertical lists required scrolling on a 7-inch landscape display. The summary and four-cell rows follow mr-manuel master 99833373ffcf442e61800805393c1118db093bdf using the public PluginDevicePage API. Preserve Daly capacity and power data, show active alarms together and omit unsupported balancing, heating and DVCC controls. General prefers the cell sum for displayed voltage with pack voltage as fallback. Stored D-Bus values are unchanged.
+- a69c3ef7f58adb49394e7487a304a84541c3b9fe updates install.sh and tests/test_tfx_gui_install.py for exactly three integrations, including Settings, and matching stock upgrades from versions 1.1 and 1.2. See INSTALL_TFX.md for recovery. The earlier section on four device pages describes version 1.2.
