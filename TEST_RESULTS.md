@@ -157,3 +157,11 @@ Tested 55b55d78328ec07221804cef9826609dc653d5de and 732b1b220e60a613a802cdf85a1f
 The missing identity and delayed rediscovery tests both failed against 5bb89af8c68880a358ebe5f6e28ac6f712b96801 before the fix. New coverage includes incomplete and unordered frames, retry with a real code and fallback capacity, a blank code with verified date and rated capacity, explicit port identification, changed D-Bus instance or serial, missing rule, stopped discovery and supervised rollback. Simulated discovery delays and D-Bus changes exercise the update deadline without real waiting. A forced driver start during the supervised update fails the test.
 
 No Venus OS access, hardware test or production deployment was performed for this revision. Actual firmware probe scheduling and physical RS485 responses remain unverified.
+
+## GUI 1.4 based on mr-manuel 99833373
+
+Commit c1cb6e7fe3d81b99a7205acf6ba4e20542806d17 passed all 242 isolated pytest tests. Bash syntax, Black and flake8 passed for the changed scripts and tests. Repacking with PySide6 Essentials 6.12.1 reproduced the same JSON byte for byte. A separate menu 7 simulation used the actual stock 1.3 JSON from b973fdf10c0ff004ce6c7272fa8c4dcbbf0e0e03 for both installed copies. Both reached 1.4, previous-gui.json matched 1.3 and config.ini remained unchanged.
+
+The packaged Qt resource was registered offscreen and its three QML URLs opened with English and German translation catalogs at widths 380, 800 and 1024. The harness used Victron GUI v2 7b52486bf89bbf353b4d7aa225a231dbe9afde27 page bases and list-setting layout with local substitutes for device data, theme, controls and host internals. Landscape previews at 800 pixels showed all 16 simulated cell readings in four rows plus the overview. An additional 18-cell example exercised a partially filled row and a simulated low SoC alarm. No QML errors were reported in the final smoke tests.
+
+No live Venus OS, physical display, FlashMQ, web console, VRM, external link handling or hardware writes were tested. Platform fonts, translations and spacing may differ from the mock and upstream screenshots.
