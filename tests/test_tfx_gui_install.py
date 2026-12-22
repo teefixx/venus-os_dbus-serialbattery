@@ -158,7 +158,7 @@ class Interface:
 """,
     )
 
-    def run(version="v3.90~19", fail=False, cli=False, local=None, answer="y"):
+    def run(version="v3.90~19", fail=False, cli=False, local=None, answer="y", entry="menu"):
         write(opt / "version", version + "\n")
         for service in (root / "service").glob("dbus-serialbattery.*"):
             if not (root / "mock-logs").exists():
@@ -167,7 +167,7 @@ class Interface:
             archive.add(package, arcname=package.name if local else package.parent.name + "/" + package.name)
         env = dict(os.environ, ROOT=str(root), PATH=str(root / "bin") + os.pathsep + os.environ["PATH"], PYTHONPATH=str(root / "bin"))
         args = [local, str(root / "usb.ini")] if local else (["--tfx"] if cli else [])
-        result = subprocess.run(["bash", "menu"] + args, cwd=root, env=env, text=True, input=f"7\n{answer}\n", capture_output=True, timeout=25)
+        result = subprocess.run(["bash", entry] + args, cwd=root, env=env, text=True, input=f"7\n{answer}\n", capture_output=True, timeout=25)
         assert (result.returncode != 0) == fail, result.stdout + result.stderr
         assert not (root / "unexpected").exists()
         assert (root / "data/node-red/flows.json").read_text() == "[]"
@@ -946,3 +946,48 @@ def test_menu_handoff_stops_safely(tmp_path, install, case):
     assert not (tmp_path / PLUGIN).exists()
     assert not (tmp_path / "discovered").exists()
     assert not list((tmp_path / "data/apps").glob(".tfx-*"))
+
+
+@pytest.mark.parametrize("case", ["first", "update", "cancel", "failure", "extra", "link", "invalid"])
+def test_driver_directory_menu(tmp_path, install, case):
+    run, package, shim = install
+    app = tmp_path / APP
+    script = app / "install.sh"
+    original = (tmp_path / "menu").read_text()
+    if case == "update":
+        run()
+        add_service(tmp_path)
+        previous = (app / "config.ini").read_bytes()
+    if case == "link":
+        app.mkdir()
+        script.symlink_to(tmp_path / "menu")
+    else:
+        write(script, original if case != "invalid" else "unrelated")
+    if case == "extra":
+        write(app / ".private", "keep")
+    if case == "failure":
+        shim("ln", "exit 1")
+    result = run(
+        entry="menu" if case in ("link", "invalid") else str(script),
+        answer="n" if case == "cancel" else "y",
+        fail=case in ("failure", "extra", "link", "invalid"),
+    )
+    assert not (tmp_path / "data/install.sh").exists()
+    assert not list(app.glob(".install.sh.*"))
+    assert not list((tmp_path / "data/apps").glob(".tfx-menu.*"))
+    if case in ("first", "update"):
+        assert script.read_bytes() == (package / "install.sh").read_bytes()
+        assert (app / "config.ini").is_file()
+        if case == "update":
+            assert (app / "config.ini").read_bytes() == previous
+            assert "Back up, upgrade" in result.stdout
+            assert any(f.read_text() == original for f in app.parent.glob("dbus-serialbattery-tfx.*/install.sh"))
+        else:
+            assert "New installation" in result.stdout
+            assert any(f.read_text() == original for f in app.parent.glob("dbus-serialbattery-tfx.*/menu/install.sh"))
+    else:
+        assert script.read_text() == (original if case != "invalid" else "unrelated")
+        assert script.is_symlink() == (case == "link")
+        assert not (app / "config.ini").exists()
+        if case == "extra":
+            assert (app / ".private").read_text() == "keep"

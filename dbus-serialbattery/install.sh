@@ -104,10 +104,22 @@ TFX_GUI
 
 readonly TFX_APP=/data/apps/dbus-serialbattery-tfx TFX_PROFILE=daly-rs485
 
+# A first download may already occupy the final path. Reject links, partial
+# installations and unexpected entries (including hidden files).
+tfx_menu_only() (
+    local dir=$1
+    [[ -d "$dir" && ! -L "$dir" && -f "$dir/install.sh" && ! -L "$dir/install.sh" ]] || return 1
+    shopt -s dotglob nullglob
+    local -a entries=("$dir"/*)
+    [[ ${#entries[@]} == 1 ]] &&
+        grep -Fxq "readonly TFX_APP=$TFX_APP TFX_PROFILE=$TFX_PROFILE" "$dir/install.sh" &&
+        grep -Fxq '# TFX menu handoff v1' "$dir/install.sh"
+)
+
 # Updates always retain the active configuration. Never guess from dated backups.
 tfx_config_source() {
     local old=/data/apps/dbus-serialbattery
-    if [[ -e "$TFX_APP" || -L "$TFX_APP" ]]; then
+    if [[ -e "$TFX_APP" || -L "$TFX_APP" ]] && ! tfx_menu_only "$TFX_APP"; then
         echo "$TFX_APP/config.ini"
     elif [[ -n "${1:-}" ]]; then
         printf '%s\n' "$1"
@@ -224,6 +236,7 @@ tfx_first_install() (
     local overlay=/data/apps/overlay-fs
     local item
     for item in "$app" "$conf"; do
+        if [[ "$item" == "$app" ]] && tfx_menu_only "$app"; then continue; fi
         if [[ -e "$item" || -L "$item" ]]; then
             echo "Existing SerialBattery files or services found: $item. Check before installing." >&2
             exit 1
@@ -319,6 +332,7 @@ tfx_first_install() (
         orphan=1
     fi
     for item in "$app" "$conf"; do
+        if [[ "$item" == "$app" ]] && tfx_menu_only "$app"; then continue; fi
         if [[ -e "$item" || -L "$item" ]]; then
             echo "SerialBattery registration appeared during setup: $item. Stopping." >&2
             exit 1
@@ -345,7 +359,7 @@ tfx_first_install() (
         'alias     default     gps:vedirect:sbattery' \
         'alias     rs485       cgwacs:fzsonick:imt:modbus:sbattery' > "$work/serial.conf"
     # Publish the discovery entry last. Never remove pre-existing paths.
-    local placed=0 created=0
+    local placed=0 created=0 menu_saved=0
     local -a made_dirs=()
     cleanup_first() {
         local dir
@@ -373,13 +387,22 @@ tfx_first_install() (
         fi
         if [[ $created == 1 ]]; then rm -f "$template/run" "$template/log/run"; rmdir "$template/log" "$template" 2>/dev/null || true; fi
         if [[ $placed == 1 ]]; then mv "$app" "$source"; fi
+        if (( menu_saved )) && [[ ! -e "$app" && ! -L "$app" ]]; then
+            mv "$saved/menu" "$app"
+        fi
     }
     trap cleanup_first EXIT
     if [[ -n "$cfg" ]] && ! cmp -s "$cfg" "$source/config.ini"; then
         echo "Configuration changed during setup. Retry installation." >&2
         exit 1
     fi
-    mv "$source" "$app"
+    if [[ -e "$app" || -L "$app" ]]; then
+        tfx_menu_only "$app" || { echo "Unexpected driver directory contents." >&2; exit 1; }
+        mv "$app" "$saved/menu"
+        menu_saved=1
+        tfx_menu_only "$saved/menu" || exit 1
+    fi
+    python3 -B -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$source" "$app"
     placed=1
     if (( orphan )); then
         tfx_check_orphan_template "$template" "$app/service"
@@ -481,12 +504,23 @@ tfx_download_archive() {
 tfx_latest_menu() (
     set -e
     umask 077
-    local stage archive installer
+    local stage archive installer="" made_dir=0
+    [[ ! -L "$TFX_APP" ]] || { echo "Refusing a linked TFX directory." >&2; exit 1; }
     stage=$(mktemp -d /data/apps/.tfx-menu.XXXXXX)
-    trap 'rm -rf "$stage"' EXIT
+    cleanup_menu() {
+        if [[ -n "$installer" ]]; then rm -f "$installer"; fi
+        if (( made_dir )); then rmdir "$TFX_APP" 2>/dev/null || true; fi
+        rm -rf "$stage"
+    }
+    trap cleanup_menu EXIT
     archive="$stage/tfx.tar.gz"
-    installer="$stage/install.sh"
     tfx_download_archive "$archive" || { echo "TFX download failed. Installation cancelled." >&2; exit 1; }
+    if [[ ! -e "$TFX_APP" ]]; then
+        mkdir "$TFX_APP"
+        made_dir=1
+    fi
+    [[ -d "$TFX_APP" && ! -L "$TFX_APP" ]] || exit 1
+    installer=$(mktemp "$TFX_APP/.install.sh.XXXXXX")
     tar -xOzf "$archive" venus-os_dbus-serialbattery-tfx-custom/dbus-serialbattery/install.sh > "$installer" ||
         { echo "Cannot extract TFX installer." >&2; exit 1; }
     if ! grep -Fxq "readonly TFX_APP=$TFX_APP TFX_PROFILE=$TFX_PROFILE" "$installer" ||
@@ -494,7 +528,16 @@ tfx_latest_menu() (
         echo "Invalid or incompatible TFX installer. Installation cancelled." >&2
         exit 1
     fi
-    bash "$installer" --tfx-menu-archive "$archive"
+    # Keep stdin for confirmation. Unlink the temporary copy before taking
+    # the backup so the running install.sh is only replaced on a real update.
+    exec 3< "$installer"
+    rm -f "$installer"
+    installer=""
+    if (( made_dir )); then
+        rmdir "$TFX_APP"
+        made_dir=0
+    fi
+    bash /dev/fd/3 --tfx-menu-archive "$archive"
 )
 
 # Keep TFX out of the upstream download and destructive replacement paths.
@@ -511,7 +554,7 @@ install_tfx() (
     elif grep -Eqs '^[[:space:]]*([^#[:space:]].*)?/data/apps/dbus-serialbattery/enable[.]sh' /data/rc.local /data/rcS.local; then
         echo "Another SerialBattery boot entry is registered. No changes made." >&2
         exit 1
-    elif [[ ! -e "$app" ]]; then
+    elif [[ ! -e "$app" ]] || tfx_menu_only "$app"; then
         first=1
     fi
     if (( ! first )) && [[ ! -f "$app/config.ini" || -L "$app/config.ini" ]]; then
@@ -948,7 +991,7 @@ if [ -z "$1" ]; then
 # TFX menu handoff v1
 elif [[ "$1" == --tfx-menu-archive ]]; then
     [[ $# == 2 && -s "$2" ]] || exit 1
-    if [[ -e "$TFX_APP" ]]; then
+    if [[ -e "$TFX_APP" ]] && ! tfx_menu_only "$TFX_APP"; then
         echo "Back up, upgrade the stock TFX GUI plugin if present and restart Daly services one at a time."
     else
         echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
