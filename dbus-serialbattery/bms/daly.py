@@ -10,6 +10,8 @@ from utils import (
     open_serial_port,
     logger,
     BATTERY_CAPACITY,
+    USE_PORT_AS_UNIQUE_ID,
+    generate_unique_identifier,
     INVERT_CURRENT_MEASUREMENT,
     MIN_CELL_VOLTAGE,
     MAX_CELL_VOLTAGE,
@@ -70,6 +72,7 @@ class Daly(Battery):
         self._next_mos = 0.0
         self._mos_sensor_fault = False
         self._failed_cycles = 0
+        self._rated_capacity = False
 
     # command bytes [StartFlag=A5][Address=40][Command=94][DataLength=8][8x fill bytes][checksum]
     # use 0xAA (or 0x55) as fill bytes to allow the daly's "weak" uart to sync better
@@ -134,16 +137,19 @@ class Daly(Battery):
         return result
 
     def get_settings(self, ser):
-        # Retry a missing rated-capacity frame once during discovery only.
-        if not self.read_capacity(ser) and not self.read_capacity(ser):
+        # A configured capacity is a measurement fallback, never part of a new identity.
+        self._rated_capacity = self.read_capacity(ser) or self.read_capacity(ser)
+        if not self._rated_capacity:
             self.capacity = BATTERY_CAPACITY
             if self.capacity is not None:
                 logger.warning("Daly 0x50 unavailable on %s, using BATTERY_CAPACITY = %s Ah", self.port, self.capacity)
             else:
                 logger.warning("Daly 0x50 unavailable on %s, capacity fallback disabled", self.port)
         self.read_production_date(ser)
-        # Without a serial code, the identifier requires a numeric capacity.
-        return bool(self.custom_field) or self.capacity is not None
+        if USE_PORT_AS_UNIQUE_ID or self.custom_field or (self.production and self._rated_capacity):
+            return True
+        logger.warning("Incomplete Daly identity on %s, retrying discovery before D-Bus registration", self.port)
+        return False
 
     def disconnect(self):
         port, self._serial = self._serial, None
@@ -410,58 +416,50 @@ class Daly(Battery):
         return True
 
     def read_production_date(self, ser):
+        self.production = None
         production = self.request_data(ser, self.command_batt_details)
-        # check if connection success
-        if production is False:
-            logger.debug("No data received in read_production_date()")
+        if not production or len(production) != 8:
             return False
-
         _, _, year, month, day = unpack_from(">BBBBB", production)
-        self.production = f"{year + 2000}{month:02d}{day:02d}"
+        try:
+            self.production = datetime(2000 + year, month, day).strftime("%Y%m%d")
+        except ValueError:
+            return False
         return True
 
     def read_battery_code(self, ser):
-        read_tries = 1
-
-        # try to read data 3 times
-        while read_tries <= 3:
-            read_tries += 1
+        self.custom_field = None
+        blank = False
+        for _ in range(3):
             data = self.request_data(ser, self.command_batt_code, sentences_to_receive=5)
-
-            if data is False:
-                logger.debug("No data received in read_battery_code()")
+            if not data or len(data) != 40 or tuple(data[::8]) not in ((1, 2, 3, 4, 5), (0, 1, 2, 3, 4)):
                 continue
+            try:
+                code = b"".join(data[i + 1 : i + 8] for i in range(0, 40, 8)).decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            code = sub(" +", " ", code.replace("\x00", " ").strip())
+            if not code:
+                blank = True
+            elif code.isprintable() and any(c.isalnum() for c in code):
+                self.custom_field = code
+                return True
 
-            battery_code = ""
-            # logger.warning("data " + bytearray_to_string(cells_volts_data))
-
-            for i in range(5):
-                nr, part = unpack_from(">B7s", data, i * 8)
-
-                if nr != i + 1:
-                    logger.debug("bad battery code index")  # use string anyhow, just warn
-
-                battery_code += part.decode("utf-8")
-
-            if battery_code != "":
-                self.custom_field = sub(
-                    " +",
-                    " ",
-                    (battery_code.replace("\x00", " ").strip()),
-                )
-                if self.custom_field:
-                    return True
-
-        return True
+        # Only a complete blank reply permits a date/rated-capacity identity.
+        # A missing reply can be a transient conflict during serial discovery.
+        if blank or USE_PORT_AS_UNIQUE_ID:
+            return True
+        logger.warning("Missing or invalid Daly 0x57 on %s, refusing an unidentified battery", self.port)
+        return False
 
     def unique_identifier(self) -> str:
-        """
-        Used to identify a BMS when multiple BMS are connected
-        """
-        if self.custom_field is not None and self.custom_field != "":
+        if self.custom_field:
             return self.custom_field.replace(" ", "_")
-        else:
-            return str(self.production) + "_" + str(int(self.capacity))
+        if USE_PORT_AS_UNIQUE_ID:
+            return generate_unique_identifier(self.port, self.address)
+        if self.production and self._rated_capacity:
+            return f"{self.production}_{int(self.capacity)}"
+        raise ValueError("Incomplete Daly identity")
 
     def callback_soc_reset_to(self, path, value):
         # Only an explicit Apply can queue a serial Daly reset in this fork.

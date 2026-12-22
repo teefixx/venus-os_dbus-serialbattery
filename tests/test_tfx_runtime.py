@@ -6,6 +6,7 @@ from pathlib import Path
 from struct import pack
 from unittest.mock import MagicMock, Mock, patch
 
+import pytest
 import utils
 from bms.daly import Daly, detect_daly
 from dbushelper import DbusHelper
@@ -25,6 +26,7 @@ def test_daly_only():
 def test_registration():
     h = object.__new__(DbusHelper)
     h.battery = b = battery()
+    b.custom_field = "test"
     b.capacity = 100
     b.request_data = Mock(return_value=pack(">bb??bhx", 16, 2, True, True, 0, 3))
     assert b.read_status_data(None)
@@ -37,12 +39,10 @@ def test_registration():
         assert h.setup_vedbus()
     h._dbusservice.add_path.assert_any_call("/ProductId", 0xBA77)
     paths = {c.args[0]: c.kwargs for c in h._dbusservice.add_path.call_args_list}
-    required = set(
-        """/Capacity /ConsumedAmphours /CustomName /Dc/0/Current /Dc/0/Power /Dc/0/Temperature
+    required = set("""/Capacity /ConsumedAmphours /CustomName /Dc/0/Current /Dc/0/Power /Dc/0/Temperature
         /Dc/0/Voltage /DeviceName /History/ChargeCycles /InstalledCapacity /Io/AllowToCharge /Io/AllowToDischarge
         /Settings/ResetSocTo /Settings/ResetSocToApply /Soc /System/MaxCellVoltage /System/MaxVoltageCellId
-        /System/MinCellVoltage /System/MinVoltageCellId /Voltages/Diff""".split()
-    )
+        /System/MinCellVoltage /System/MinVoltageCellId /Voltages/Diff""".split())
     required.update(f"/Voltages/Cell{i}" for i in range(1, 17))
     assert len(required) == 36 and required <= paths.keys()
     for path in ("/CustomName", "/Settings/ResetSocTo", "/Settings/ResetSocToApply"):
@@ -159,6 +159,7 @@ def test_unavailable_port():
 
 def test_serial_poll_and_16_cells_with_node_red_values():
     b = battery()
+    b.custom_field = "test"
     b.request_data = Mock(return_value=pack(">II", 100000, 3300))
     assert b.read_capacity(None)
     b.request_data.assert_called_once_with(None, bytes([0x50]))
@@ -232,3 +233,59 @@ def test_capacity_config(tmp_path):
         config = runpy.run_path(str(tmp_path / "utils.py"))
         assert config["validate_config_values"]() is valid
         assert config["BATTERY_CAPACITY"] == expected
+
+
+def code_frames(code):
+    raw = code.ljust(35, b"\0")
+    return b"".join(bytes([i + 1]) + raw[7 * i : 7 * i + 7] for i in range(5))
+
+
+def test_no_registration_for_incomplete_identity(monkeypatch):
+    monkeypatch.setattr("bms.daly.BATTERY_CAPACITY", 99)
+    with patch("bms.daly.open_serial_port", return_value=MagicMock()), patch("bms.daly.sleep"), patch.object(
+        Daly, "read_status_data", return_value=True
+    ), patch.object(Daly, "read_soc_data", return_value=True), patch.object(Daly, "request_data", return_value=False) as request:
+        assert detect_daly("mock", "0x40") is None
+        assert request.call_count == 9
+    for bad in (False, b"short", bytes(40), code_frames(b"\xff"), code_frames(b"BAD")[:32] + code_frames(b"BAD")[:8]):
+        b = battery()
+        b.request_data = Mock(return_value=bad)
+        assert not b.read_battery_code(None)
+        assert not b.custom_field
+
+
+def test_daly_identity_retry_and_capacity_fallback(monkeypatch):
+    monkeypatch.setattr("bms.daly.BATTERY_CAPACITY", 99)
+    with patch("bms.daly.open_serial_port", return_value=MagicMock()), patch("bms.daly.sleep"), patch.object(
+        Daly, "read_status_data", return_value=True
+    ), patch.object(Daly, "read_soc_data", return_value=True), patch.object(
+        Daly, "request_data", side_effect=[False] * 4 + [code_frames(b"PACK TWO"), False, False, False]
+    ):
+        b = detect_daly("mock", "0x40")
+        assert b.unique_identifier() == "PACK_TWO"
+        assert b.capacity == 99
+
+
+def test_blank_serial_requires_valid_date_and_measured_capacity(monkeypatch):
+    monkeypatch.setattr("bms.daly.BATTERY_CAPACITY", 99)
+    valid = pack(">5B3x", 0, 0, 24, 2, 29)
+    rated = pack(">II", 280000, 3200)
+    for capacity, date in [(False, False), (False, valid), (rated, False), (rated, bytes(8)), (rated, pack(">5B3x", 0, 0, 23, 2, 29)), (rated, valid)]:
+        b = battery()
+        b.request_data = Mock(side_effect=[code_frames(b"")] * 3 + ([capacity] if capacity else [False, False]) + [date])
+        assert b.read_battery_code(None)
+        if capacity and date == valid:
+            assert b.get_settings(None)
+            assert b.unique_identifier() == "20240229_280"
+        else:
+            assert not b.get_settings(None)
+            with pytest.raises(ValueError):
+                b.unique_identifier()
+
+
+def test_explicit_port_identity(monkeypatch):
+    monkeypatch.setattr("bms.daly.USE_PORT_AS_UNIQUE_ID", True)
+    b = battery()
+    b.request_data = Mock(return_value=False)
+    assert b.read_battery_code(None) and b.get_settings(None)
+    assert b.unique_identifier() == utils.generate_unique_identifier(b.port, b.address)

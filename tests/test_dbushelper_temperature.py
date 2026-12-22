@@ -169,6 +169,7 @@ def test_smoothing_is_per_device_and_survives_invalid_frames():
 
 def test_capacity_retry_only_at_discovery():
     b = Daly("mock", 9600, b"@")
+    b.custom_field = "serial"
     b.request_data = Mock(side_effect=[False, pack(">II", 280000, 3300), False])
     assert b.get_settings(None)
     assert b.capacity == 280
@@ -197,6 +198,7 @@ def test_capacity_fallback_for_node_red(monkeypatch, reply, fallback):
 def test_rated_capacity_wins_on_first_try(monkeypatch):
     monkeypatch.setattr("bms.daly.BATTERY_CAPACITY", 280)
     b = Daly("mock", 9600, b"@")
+    b.custom_field = "serial"
     b.request_data = Mock(side_effect=[pack(">II", 304250, 3200), False])
     assert b.get_settings(None)
     assert b.capacity == 304.25
