@@ -734,7 +734,8 @@ def snapshot(service):
 
 def healthy(values, instance):
     count = cell_counts[instance]
-    return (values.get("/DeviceInstance") == instance and values.get("/Connected") == 1
+    return (values.get("/Serial") == serials[instance]
+            and values.get("/DeviceInstance") == instance and values.get("/Connected") == 1
             and values.get("/Alarms/BmsCable") == 0 and "Daly" in str(values.get("/ProductName"))
             and isinstance(values.get("/Soc"), (int, float)) and 0 <= values["/Soc"] <= 100
             and float(values["/Dc/0/Voltage"]) > 0
@@ -744,9 +745,14 @@ def healthy(values, instance):
 
 instances = {}
 cell_counts = {}
+serials = {}
 for service in services:
     _, values = snapshot(service)
     instance = int(values["/DeviceInstance"])
+    serial = values.get("/Serial")
+    if not isinstance(serial, str) or not serial.strip() or serial.upper().startswith("NONE_") or serial in serials.values():
+        raise SystemExit("Missing, incomplete or duplicate Daly identifier on " + service.name)
+    serials[instance] = serial
     cell_counts[instance] = int(values["/System/NrOfCellsPerBattery"])
     if cell_counts[instance] < 1 or not healthy(values, instance) or instance in instances.values():
         raise SystemExit("Check Daly service before updating: " + service.name)
@@ -758,31 +764,36 @@ def restart(service, diagnostics):
         old = bus.get_name_owner("com.victronenergy.battery." + service.name.split(".")[-1])
     except dbus.DBusException:
         old = None
-    print("Restarting", service.name, flush=True)
+    starter = Path("/service") / "serial-starter"
+    state = subprocess.check_output(["svstat", str(starter)], timeout=4, text=True)
+    if not state.split(": ", 1)[-1].startswith("up (pid ") or "want down" in state:
+        raise RuntimeError("serial-starter unavailable before restart of " + service.name)
+    print("Restarting", service.name, "via serial-starter", flush=True)
+    # Venus probes several protocols sequentially. Only serial-starter may reopen the port.
     subprocess.run(["svc", "-d", str(service)], check=True, timeout=5)
-    try:
-        for _ in range(15):
-            line = subprocess.check_output(["svstat", str(service)], timeout=4, text=True)
-            if line.split(": ", 1)[-1].startswith("down "):
-                break
-            time.sleep(1)
-        else:
-            raise RuntimeError("Service did not stop: " + service.name)
-    finally:
-        subprocess.run(["svc", "-u", str(service)], check=True, timeout=5)
     deadline = time.monotonic() + 120
+    reason = "no new D-Bus owner"
     while time.monotonic() < deadline:
         time.sleep(2)
         try:
             owner, values = snapshot(service)
-            if owner != old and healthy(values, instances[service]):
+            if owner == old:
+                continue
+            if values.get("/DeviceInstance") != instances[service]:
+                reason = f"expected instance {instances[service]}, got {values.get('/DeviceInstance')}"
+                continue
+            if values.get("/Serial") != serials[instances[service]]:
+                reason = "Daly serial identifier changed"
+                continue
+            reason = "invalid Daly readings or insufficient successful polls"
+            if healthy(values, instances[service]):
                 if diagnostics and (values["/Diagnostics/SuccessfulPolls"] < 3 or values["/Diagnostics/ConsecutiveFailures"] != 0):
                     continue
                 print("Online:", service.name, flush=True)
                 return
         except (dbus.DBusException, KeyError, ValueError, TypeError):
             continue
-    raise RuntimeError("No healthy replacement service: " + service.name)
+    raise RuntimeError(f"No healthy replacement service: {service.name} ({reason}). Check /var/log/{service.name}/current and serial-starter.")
 
 
 def replace(dest, contents):
@@ -992,7 +1003,7 @@ if [ -z "$1" ]; then
 elif [[ "$1" == --tfx-menu-archive ]]; then
     [[ $# == 2 && -s "$2" ]] || exit 1
     if [[ -e "$TFX_APP" ]] && ! tfx_menu_only "$TFX_APP"; then
-        echo "Back up, upgrade the stock TFX GUI plugin if present and restart Daly services one at a time."
+        echo "Back up, upgrade the stock TFX GUI plugin if present and let serial-starter rediscover one Daly at a time."
     else
         echo "New installation in $TFX_APP with serial discovery, service overlay and GUI v2 plugin on supported firmware. Check external control before connecting."
         echo "Verified leftover SerialBattery services will be backed up and replaced. This restarts shared serial-starter once and starts discovery immediately."

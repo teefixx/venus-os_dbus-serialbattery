@@ -52,12 +52,20 @@ def check_launcher(service):
         raise SystemExit("Refusing foreign launcher: " + str(run))
 
 
+expected_serials = {}
+
+
 def read(port):
     owner = bus.get_name_owner("com.victronenergy.battery." + port)
     data = dbus.Interface(bus.get_object(owner, "/"), "com.victronenergy.BusItem").GetItems(timeout=3)
     v = {str(k): item["Value"] for k, item in data.items()}
     if v.get("/ProductId") != 0xBA77 or v.get("/Manufacturer") != "Daly":
         raise ValueError("Unexpected battery")
+    serial = v.get("/Serial")
+    if not isinstance(serial, str) or not serial.strip() or serial.upper().startswith("NONE_"):
+        raise ValueError("Incomplete Daly identity")
+    if expected_serials.setdefault(port, serial) != serial:
+        raise ValueError("Daly identity changed")
     instance = int(v["/DeviceInstance"])
     ok = (v["/Connected"] == 1 and v["/Alarms/BmsCable"] == 0
           and 0 <= v["/Soc"] <= 100 and v["/Dc/0/Voltage"] > 0
@@ -163,8 +171,12 @@ def prepare_services(targets):
         if status(service) or not idle(port, service):
             continue
         check_launcher(service)
-        print("Starting stopped TFX service", port, flush=True)
-        subprocess.run(["svc", "-u", str(service)], check=True, timeout=5)
+        if discover:
+            # First-install recovery of a pre-existing, verified idle service.
+            print("Starting stopped TFX service", port, flush=True)
+            subprocess.run(["svc", "-u", str(service)], check=True, timeout=5)
+        else:
+            print("Waiting for serial-starter to recover", port, flush=True)
         started.add(port)
     return started
 
@@ -177,6 +189,13 @@ def wait_started(started):
         started = {port for port in started if not sample(port)[2]}
     if started:
         raise SystemExit("No live Daly after start: " + ", ".join(sorted(started)))
+
+
+def require_discovery():
+    if not rule.is_file() or not any(line.split()[:3] == ["service", "sbattery", "dbus-serialbattery"] for line in rule.read_text().splitlines()):
+        raise SystemExit("Missing TFX discovery rule. Leaving Daly services untouched.")
+    if not starter_pid():
+        raise SystemExit("serial-starter is not running. Leaving Daly services untouched.")
 
 
 def start_discovery():
@@ -230,6 +249,7 @@ def restart():
     targets = ports()
     if not targets:
         raise SystemExit("No TFX service. Use restart.sh --discover to reload shared serial discovery.")
+    require_discovery()
     started = prepare_services(targets)
     wait_started(started)
     before = {}
@@ -249,18 +269,10 @@ def restart():
         check_launcher(service)
         if sample(port)[:2] != before[port]:
             raise SystemExit("Daly identity changed: " + port)
-        print("Restarting", port, flush=True)
+        require_discovery()
+        print("Restarting", port, "via serial-starter", flush=True)
+        # serial-starter schedules the next probe. A forced up races the other protocols.
         subprocess.run(["svc", "-d", str(service)], check=True, timeout=5)
-        try:
-            for _ in range(15):
-                time.sleep(1)
-                line = subprocess.check_output(["svstat", str(service)], timeout=4, text=True)
-                if line.split(": ", 1)[-1].startswith("down "):
-                    break
-            else:
-                raise SystemExit("Service did not stop: " + port)
-        finally:
-            subprocess.run(["svc", "-u", str(service)], check=True, timeout=5)
         for _ in range(60):
             time.sleep(2)
             owner, instance, ok = sample(port)
@@ -276,6 +288,7 @@ def restart():
 
 try:
     if prepare:
+        require_discovery()
         wait_started(prepare_services(ports()))
     elif discover:
         start_discovery()

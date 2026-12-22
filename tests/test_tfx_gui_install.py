@@ -88,7 +88,11 @@ def install(tmp_path):
         package / "restart.sh",
         redirect((DRIVER / "restart.sh").read_text()).replace("time.sleep(", "fake_sleep(").replace("import time", "def fake_sleep(seconds): pass"),
     )
-    write(package / "install.sh", redirect((DRIVER / "install.sh").read_text()))
+    # Advance the update deadline deterministically without a real two-minute outage.
+    clock = (
+        "import time\nclass Clock:\n    now = 0\n    def monotonic(self): return self.now\n    def sleep(self, seconds): self.now += seconds\ntime = Clock()"
+    )
+    write(package / "install.sh", redirect((DRIVER / "install.sh").read_text()).replace("import time\nimport dbus", clock + "\nimport dbus"))
     write(package / "functions.sh", redirect((DRIVER / "functions.sh").read_text()))
     menu = (DRIVER / "install.sh").read_text().split('[[ -n "$version" ]] || exit 1')[0]
     write(root / "menu", redirect(menu) + "\nexit 99\n")
@@ -123,9 +127,8 @@ if [[ "$1" == -t && "$2" == "$ROOT/service/serial-starter" ]]; then
     exit 0
 fi
 [[ "$2" == "$ROOT/service/dbus-serialbattery.ttyUSB"[01] ]] || exit 1
-if [[ "$1" == -d ]]; then touch "$2/stopped"; exit 0; fi
-[[ "$1" == -u && -e "$2/stopped" ]] || exit 1
-unlink "$2/stopped"
+# A supervised stop starts a new probe cycle. Explicit up would race GPS/VE.Direct.
+[[ "$1" == -d ]] || { touch "$ROOT/unexpected"; exit 1; }
 echo "${2##*.}" >> "$ROOT/restarted"
 if [[ "$2" == *.ttyUSB1 && -f "$ROOT/fail-once" ]]; then
     mv "$ROOT/fail-once" "$ROOT/failed"
@@ -150,7 +153,8 @@ class SystemBus:
 class Interface:
     def __init__(self, owner, interface): self.instance = int(owner.split('_')[0][-1]) + 1
     def GetItems(self, timeout):
-        values = {'/DeviceInstance':self.instance, '/Connected':1, '/Alarms/BmsCable':0, '/ProductName':'Daly', '/ProductId':0xBA77, '/Manufacturer':'Daly',
+        values = {'/Serial': 'PACK'+str(self.instance), '/DeviceInstance':self.instance, '/Connected':1, '/Alarms/BmsCable':0,
+                  '/ProductName':'Daly', '/ProductId':0xBA77, '/Manufacturer':'Daly',
                   '/Soc':50, '/Dc/0/Voltage':53, '/System/NrOfCellsPerBattery':16,
                   '/Diagnostics/SuccessfulPolls':4, '/Diagnostics/ConsecutiveFailures':0}
         values.update({'/Voltages/Cell%d'%i:3.2 for i in range(1,17)})
@@ -519,7 +523,7 @@ def test_gui_resource_matches_flashmq_and_has_no_balancer():
         assert path in combined
 
 
-@pytest.mark.parametrize("mode", ["normal", "foreign", "timeout", "no_ports", "starter_error", "same_pid", "same_owner", "wrong_instance"])
+@pytest.mark.parametrize("mode", ["normal", "foreign", "timeout", "no_ports", "starter_error", "same_pid", "same_owner", "wrong_instance", "wrong_serial"])
 def test_discovery_and_restart(tmp_path, install, mode):
     run, package, shim = install
     if mode == "starter_error":
@@ -541,13 +545,15 @@ def test_discovery_and_restart(tmp_path, install, mode):
         assert "Online: ttyUSB0" in result.stdout and "Online: ttyUSB1" in result.stdout
     if mode == "foreign":
         write(tmp_path / "service/dbus-serialbattery.ttyUSB1/run", "# foreign")
-    if mode in {"timeout", "same_owner", "wrong_instance"}:
+    if mode in {"timeout", "same_owner", "wrong_instance", "wrong_serial"}:
         mock = tmp_path / "bin/dbus.py"
         code = mock.read_text()
         if mode == "timeout":
             code = code.replace("return f'{port}_{count}'", "if count: raise DBusException()\n        return f'{port}_{count}'")
         if mode == "same_owner":
             code = code.replace("{port}_{count}", "{port}_0")
+        if mode == "wrong_serial":
+            code = code.replace("self.instance = int", "self.owner = owner; self.instance = int").replace("'PACK'+str(self.instance)", "self.owner")
         if mode == "wrong_instance":
             code = code.replace("[-1]) + 1", "[-1]) + 1 + int(owner.split('_')[1])")
         write(mock, code)
@@ -778,7 +784,7 @@ case "$1:$2" in
             touch "$file"
             ln -s "$file" "$ROOT/proc/99/fd/6"
         fi ;;
-    -d:*/dbus-serialbattery.ttyUSB0) unlink "$ROOT/started"; echo ttyUSB0 >> "$ROOT/restarted" ;;
+    -d:*/dbus-serialbattery.ttyUSB0) echo ttyUSB0 >> "$ROOT/restarted" ;;
     -u:*/dbus-serialbattery.ttyUSB0) test -f "$ROOT/reopened" || exit 1; touch "$ROOT/started" ;;
     *) touch "$ROOT/unexpected"; exit 1 ;;
 esac
@@ -991,3 +997,64 @@ def test_driver_directory_menu(tmp_path, install, case):
         assert not (app / "config.ini").exists()
         if case == "extra":
             assert (app / ".private").read_text() == "keep"
+
+
+@pytest.mark.parametrize("case", ["delayed", "wrong_instance", "wrong_serial", "missing_rule", "stopped_starter", "incomplete"])
+def test_managed_daly_rediscovery(tmp_path, install, case):
+    run, package, shim = install
+    run()
+    app = tmp_path / APP
+    write(app / "battery.py", "# original\n")
+    for n in range(2):
+        add_service(tmp_path, f"ttyUSB{n}")
+    mock = tmp_path / "bin/dbus.py"
+    if case == "missing_rule":
+        (tmp_path / "data/conf/serial-starter.d/dbus-serialbattery.conf").unlink()
+    if case == "stopped_starter":
+        shim("svstat", 'case "$1" in */serial-starter) echo "down 3 seconds";; *) echo "up (pid 1)";; esac')
+    if case == "incomplete":
+        write(mock, mock.read_text().replace("'PACK'+str(self.instance)", "'NONE_99'"))
+    if case in ("wrong_instance", "wrong_serial", "delayed"):
+        code = mock.read_text().replace("class SystemBus:", "probes = []\nclass SystemBus:")
+        code = code.replace(
+            "        return f'{port}_{count}'",
+            """        if port == 'ttyUSB0' and count == 1:
+            probes.append(port)
+            if len(probes) <= 10: raise DBusException()
+            if len(probes) == 11: (log.parent/'rediscovered').touch()
+        return f'{port}_{count}'""",
+        )
+        code = code.replace("self.instance = int", "self.owner = owner; self.instance = int")
+        if case in ("wrong_instance", "wrong_serial"):
+            invalid = "values['/DeviceInstance'] = 3" if case == "wrong_instance" else "values['/Serial'] = 'OTHER'"
+            code = code.replace("        values.update", "        if self.owner == 'ttyUSB0_1': " + invalid + "\n        values.update")
+        write(mock, code)
+    result = run(fail=case != "delayed")
+    log = tmp_path / "restarted"
+    assert (tmp_path / "discovered").read_text().splitlines() == ["discover"]
+    if case == "delayed":
+        assert (tmp_path / "rediscovered").exists()
+        assert log.read_text().splitlines() == ["ttyUSB0", "ttyUSB1"]
+        assert (app / "battery.py").read_bytes() == (package / "battery.py").read_bytes()
+    else:
+        assert (app / "battery.py").read_text() == "# original\n"
+        if case in ("wrong_instance", "wrong_serial"):
+            assert log.read_text().splitlines() == ["ttyUSB0", "ttyUSB0"]
+            assert ("expected instance 1, got 3" if case == "wrong_instance" else "serial identifier changed") in result.stderr
+        else:
+            assert not log.exists()
+
+
+def test_stopped_update_waits_for_discovery_without_forcing_port(tmp_path, install):
+    run, _, shim = install
+    run()
+    add_service(tmp_path)
+    write(tmp_path / "dev/ttyUSB0", "")
+    write(tmp_path / "service/dbus-serialbattery.ttyUSB0/stopped", "")
+    shim("svc", 'touch "$ROOT/unexpected"; exit 1')
+    mock = tmp_path / "bin/dbus.py"
+    write(mock, mock.read_text().replace("port = name.split", "raise DBusException()\n        port = name.split"))
+    result = run(fail=True)
+    assert "Waiting for serial-starter" in result.stdout
+    assert "No live Daly after start" in result.stderr
+    assert not (tmp_path / "restarted").exists()
